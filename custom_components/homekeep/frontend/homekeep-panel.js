@@ -92,6 +92,10 @@ const STYLE = `
   .dialog button.danger-fill { background: var(--error-color); }
   .room.warn-room { color: var(--error-color); border-color: var(--error-color); }
   .room.warn-room svg { width: 32px; height: 32px; }
+  .row.paused .edit-btn { color: var(--secondary-text-color); }
+  .paused-box { color: var(--secondary-text-color); }
+  .paused-box svg { width: 20px; height: 20px; }
+  form.edit label.line input.switch { flex: none; width: 20px; height: 20px; min-height: 0; }
   .h2row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
   .seg.small button { min-height: 30px; font-size: 13px; padding: 0 10px; }
   .row.check { cursor: pointer; }
@@ -113,6 +117,7 @@ const ICON_HISTORY = "M13.5,8H12V13L16.28,15.54L17,14.33L13.5,12.25V8M13,3A9,9 0
 const ICON_MENU = "M3,6H21V8H3V6M3,11H21V13H3V11M3,16H21V18H3V16Z";
 
 const NO_ROOM = "_no_room";
+const ICON_PAUSE = "M14,19H18V5H14M6,19H10V5H6V19Z";
 const ICON_ALERT = "M13,14H11V10H13M13,18H11V16H13M1,21H23L12,2L1,21Z";
 
 const svg = (path) =>
@@ -320,7 +325,7 @@ class HomekeepPanel extends HTMLElement {
 
   _onInput(e) {
     const field = e.target.closest("form.add [data-field]");
-    if (!field) return;
+    if (!field || field.type === "checkbox") return;
     this._form[field.dataset.field] = field.value;
   }
 
@@ -494,6 +499,11 @@ class HomekeepPanel extends HTMLElement {
   }
 
   _onChange(e) {
+    const pausedBox = e.target.closest("input[data-field=paused]");
+    if (pausedBox) {
+      this._form.paused = pausedBox.checked;
+      return;
+    }
     const member = e.target.closest("input[data-member]");
     if (member) {
       const set = new Set(this._rotationMembers());
@@ -580,12 +590,16 @@ class HomekeepPanel extends HTMLElement {
     const d = dueLabel(t.due);
     const busy = this._completing.has(t.id);
     if (editable) {
-      return `<div class="row ${busy ? "busy" : ""}">
-        <label class="box"><input type="checkbox" data-complete="${esc(t.id)}" ${busy ? "checked disabled" : ""}
-               aria-label="Mark ${esc(t.name)} done"></label>
+      const box = t.paused
+        ? `<span class="box paused-box" title="Paused">${svg(ICON_PAUSE)}</span>`
+        : `<label class="box"><input type="checkbox" data-complete="${esc(t.id)}" ${busy ? "checked disabled" : ""}
+               aria-label="Mark ${esc(t.name)} done"></label>`;
+      const due = t.paused ? { text: "Paused", cls: "" } : d;
+      return `<div class="row ${busy ? "busy" : ""} ${t.paused ? "paused" : ""}">
+        ${box}
         <button class="name edit-btn" data-action="edit" data-task="${esc(t.id)}" aria-label="Edit ${esc(t.name)}">
           ${esc(t.name)}<div class="sub">${esc(sub)}</div></button>
-        <span class="due ${d.cls}">${esc(d.text)}</span>
+        <span class="due ${due.cls}">${esc(due.text)}</span>
       </div>`;
     }
     return `<label class="row check ${busy ? "busy" : ""}">
@@ -710,6 +724,11 @@ class HomekeepPanel extends HTMLElement {
         ? `<label class="line"><span class="lbl fixed">Next due</span>
             <input type="date" data-field="due" value="${esc(f.due)}" aria-label="Next due date" ${dis}></label>`
         : "";
+    const pausedLine = edit
+      ? `<label class="line"><span class="lbl fixed">Paused</span>
+          <input type="checkbox" data-field="paused" class="switch" ${f.paused ? "checked" : ""} ${dis}>
+          <span class="lbl hint-inline">Paused tasks never come due</span></label>`
+      : "";
     const buttons = edit
       ? `<div class="line actions-line">
           <button type="button" class="danger" data-action="delete" ${dis}>Delete</button>
@@ -737,6 +756,7 @@ class HomekeepPanel extends HTMLElement {
           </select>
         </div>
         ${f.who === "rotate" ? this._rotationPicker(dis) : ""}
+        ${pausedLine}
         ${buttons}`;
   }
 
@@ -778,6 +798,7 @@ class HomekeepPanel extends HTMLElement {
       due: rec.type === "once" ? "" : t.due || "",
       who: mode === "person" ? t.assign.person : mode,
       rotation: mode === "rotate" ? t.assign.people || null : null,
+      paused: !!t.paused,
     };
     this._editId = taskId;
     this._view = "edit";
@@ -812,6 +833,7 @@ class HomekeepPanel extends HTMLElement {
         deadline: f.type === "once" && f.deadline ? f.deadline : null,
         due: f.type !== "once" && f.due ? f.due : null,
         assign: this._assignPayload(),
+        paused: !!f.paused,
       });
       this._error = null;
       this._saving = false;

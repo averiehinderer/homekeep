@@ -2,7 +2,7 @@
 
 ## Phase 1: Import
 
-- [ ] **Task 1: Paused tasks**
+- [x] **Task 1: Paused tasks**
   - Description: A task can be paused. Paused tasks never come due, don't count in the widget counters, and show as "Paused" (no checkbox) in their room. Unpausing a repeating task with no due date makes it due today.
   - Acceptance:
     - [ ] Edit page has a Paused switch; `homekeep/task/update` accepts `paused`.

@@ -217,6 +217,7 @@ async def ws_history(
         vol.Optional("deadline"): vol.Any(str, None),
         vol.Optional("due"): vol.Any(str, None),
         vol.Optional("assign"): vol.Any(dict, None),
+        vol.Optional("paused"): bool,
     }
 )
 @websocket_api.async_response
@@ -232,6 +233,7 @@ async def ws_task_update(
             deadline=msg.get("deadline"),
             due=msg.get("due"),
             assign=msg.get("assign"),
+            paused=msg.get("paused"),
         )
     except ValueError as err:
         connection.send_error(msg["id"], websocket_api.ERR_INVALID_FORMAT, str(err))

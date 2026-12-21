@@ -106,7 +106,10 @@ class HomekeepData:
         else:
             match = lambda t: t["area_id"] == area_id  # noqa: E731
         tasks = [t for t in self.tasks.values() if match(t) and t["completed_at"] is None]
-        return sorted(tasks, key=lambda t: (t["due"] or "9999-12-31", t["name"].casefold()))
+        # Paused tasks go last.
+        return sorted(
+            tasks, key=lambda t: (t["paused"], t["due"] or "9999-12-31", t["name"].casefold())
+        )
 
     def today(self) -> str:
         """Today's date in Home Assistant's time zone."""
@@ -193,6 +196,7 @@ class HomekeepData:
             t
             for t in self.tasks.values()
             if t["completed_at"] is None
+            and not t["paused"]
             and (t["due"] is None or t["due"] <= today)
             and (person is None or t["assignee"] in (None, person))
         ]
@@ -205,6 +209,8 @@ class HomekeepData:
         task = self.tasks.get(task_id)
         if task is None or task["completed_at"] is not None:
             raise ValueError("That task doesn't exist or is already finished")
+        if task["paused"]:
+            raise ValueError("That task is paused")
         now = dt_util.now()
         done_on = now.date()
         rec = Recurrence.from_dict(task["recurrence"])
@@ -311,6 +317,7 @@ class HomekeepData:
             "created_at": dt_util.utcnow().isoformat(),
             "last_completed": None,
             "completed_at": None,  # set when a one-off is finished
+            "paused": False,
         }
         self.tasks[task["id"]] = task
         await self.async_save()
@@ -345,6 +352,7 @@ class HomekeepData:
         deadline: str | None = None,
         due: str | None = None,
         assign: dict[str, Any] | None = None,
+        paused: bool | None = None,
     ) -> dict[str, Any]:
         """Replace a task's settings. `due` (YYYY-MM-DD) is the next due date
         for repeating and fixed-schedule tasks; one-offs use `deadline`."""
@@ -373,6 +381,10 @@ class HomekeepData:
             assign=assign,
             assignee=assignee,
         )
+        if paused is not None:
+            task["paused"] = paused
+        if not task["paused"] and rec.type != "once" and task["due"] is None:
+            task["due"] = dt_util.now().date().isoformat()  # unpaused with no date: due now
         await self.async_save()
         return task
 
@@ -389,5 +401,6 @@ def _upgrade_task(task: dict[str, Any]) -> dict[str, Any]:
         task["recurrence"] = {"type": "once"}
     task.setdefault("last_completed", None)
     task.setdefault("assign", {"mode": "anyone"})
+    task.setdefault("paused", False)
     return task
 
