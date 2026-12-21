@@ -1,45 +1,47 @@
-# homekeep: plan
+# Implementation Plan: Import and export
 
-A Home Assistant custom integration (installed via HACS) that replaces Tody for a two-person household. It adds a **Chores** page to the sidebar.
+## Overview
+Let a household bring an existing chore list into Chores (first use: the 126 chores transcribed from Tody, `tody_chores.csv` / `.yaml`), and get their chores and history back out as spreadsheet-friendly files. Import lives under the Chores settings (gear) screen, is admin-only, always shows a preview before changing anything, and never creates duplicates. Export produces a CSV in the same format import reads, so a list can round-trip.
 
-> Rebuilt on 2026-12-21 from the earlier planning conversation. The original plan.md lived in a scratch folder this session can't reach.
+The v1 plan (Tasks 1–14, all done) is archived in `tasks/archive/`.
 
-## Decisions (confirmed by Averie)
-1. Name `homekeep`, sidebar title "Chores".
-2. Three task types: **Repeats** (Tody-style, next due counts from the last completion; the main case and the form's default), **Fixed schedule** (anchored to calendar dates; missed occurrences don't stack), **One-off** (optional deadline). The add form doesn't lead with a due date.
-3. The Completed list shows today only. Every completion is kept permanently in History, and also logged to the HA logbook.
-4. Unassigned tasks are visible to everyone.
-5. Doing a task early is allowed and restarts its interval.
-6. Finished one-off tasks move to History.
-7. Android widget shows counts only (due / done today). No checking off from the home screen; tapping should open the right list.
+## Architecture Decisions
+- **CSV is the interchange format.** Columns: `room, chore, assignee, currently_with, status, next_due, frequency_days, notes` (the transcribed Tody file already uses these; `frequency_days_suggested` is accepted as an alias). YAML in the transcription's `rooms: → chores:` shape is also accepted on import. No homekeep-specific JSON backup: Home Assistant backups already include `.storage/homekeep.*` for full restores.
+- **Parsing happens in Python** (`importer.py`, pure functions, no HA imports) so it can be unit-tested against the real file. The panel uploads the file's text over the websocket; nothing is written until the user confirms.
+- **Two-step API:** `homekeep/import/preview` (parse, suggest room → area and name → person matches, count duplicates and errors) then `homekeep/import/run` with the confirmed mapping. Both require an admin user, since import can create areas and add 100+ tasks.
+- **Matching:** room and person names match case- and punctuation-insensitively, then by prefix ("Kitchen/Dining" → Kitchen). Unmatched rooms can be mapped to an existing area, created as a new area, or skipped.
+- **Every imported chore is a Repeats task.** `frequency_days` becomes a natural interval (7 → 1 week, 30 → 1 month, 182 → 6 months). `Rotate (all)` becomes Take turns between the mapped people, starting with `currently_with`. Empty `next_due` → due today.
+- **Duplicates:** a chore with the same name (case-insensitive) in the same target room is skipped, so re-running an import is safe.
+- **Paused tasks are a prerequisite.** 9 of the Tody chores are paused, and Chores has no pause yet.
+- **Export downloads from the browser** (Blob + download link). Task export uses the import columns; history export is one row per check-off.
 
-## Architecture
-- **Rooms** = Home Assistant areas, filtered by a settings screen.
-- **People** = Home Assistant `person` entities; the logged-in user maps to their person.
-- **Frontend** = one custom panel (plain web component, no build step), served by the integration.
-- **API** = websocket commands under `homekeep/*`, with a subscription for live updates across devices.
-- **Scheduling logic** = pure Python module with no HA imports, unit-tested on its own (month ends, DST).
+## Task List
+See `tasks/todo.md`.
 
-## Storage and history growth
-Three HA `Store` files under `.storage/`:
-- `homekeep.tasks`: rooms config, tasks, last-completed times. Small.
-- `homekeep.history_<year>`: one file per calendar year of completion records.
+### Phase 1: Import
+- Task 1: Paused tasks
+- Task 2: Import a CSV whose rooms already match (upload → preview → import)
+- Task 3: Review room and person matches, create missing areas, YAML files
+### Checkpoint: Import the real Tody list on Averie's Home Assistant
 
-**Estimate.** 117 active chores from the Tody export. Completions per year = Σ 365 / interval ≈ 5,210 (~14/day), assuming everything is done on schedule. One record (id, task id, name, room, person, timestamp) ≈ 200–250 bytes of JSON. So ≈ 1.3 MB/year: ~3.9 MB after 3 years, ~6.5 MB after 5, as an upper bound.
+### Phase 2: Export
+- Task 4: Export chores as CSV (round-trips through import)
+- Task 5: Export history as CSV
+### Checkpoint: Exports open in a spreadsheet; downloads work in the Android app
 
-**Why split.** HA rewrites a whole Store file on each save and holds it in memory. Splitting by year caps each write at ~1.3 MB and keeps task saves tiny. The History view loads one page (e.g. 50 records) at a time via websocket, newest first. No pruning is needed; an optional "keep N years" setting can come later.
+### Phase 3: Ship
+- Task 6: README, version bump, release notes
 
-## Widget
-- Sensors per person: `sensor.homekeep_<person>_due`, `sensor.homekeep_<person>_done_today`, plus household totals. Update immediately; reset at local midnight.
-- Android: Template widget showing "4 due · 2 done". Template widgets only refresh on tap, so a pinned HA app shortcut to `/homekeep?person=<id>` sits beside it to open the list. Verify on a real phone in Task 9.
+## Risks and Mitigations
+| Risk | Impact | Mitigation |
+|------|--------|------------|
+| Blob downloads may not work inside the Android app's WebView | Med | Check at the Phase 2 checkpoint. Fallback: an authenticated HTTP download view using HA's signed paths, which the app hands to Android's downloader. |
+| A bad file half-imports | Med | Preview validates every row first; run re-validates and writes all tasks in one save, or none. |
+| Room names don't match areas (e.g. "General Jamie", "Averie Office") | Low | Mapping step with create-area and skip options; nothing imports until every room is mapped or skipped. |
+| Frequencies in the Tody file are guesses | Low | Imported chores are editable (Task 11 of v1); the preview shows each interval. |
+| Large uploads over the websocket | Low | Cap file size at 1 MB (the Tody file is ~10 KB). |
 
-## Phases and checkpoints
-1. **Foundation** (Tasks 1–2) → checkpoint: Chores page visible, rooms configurable.
-2. **Core loop** (Tasks 3–5) → checkpoint: try on both phones.
-3. **Two-person household** (Tasks 6–7) → checkpoint.
-4. **Widget and history** (Tasks 8–10) → checkpoint: widget on both phones, history survives restart.
-5. **Polish** (Tasks 11–14).
-
-## Risks
-- HA frontend panel APIs change between releases: Task 1 pins a minimum HA version and is checked against current docs.
-- Date math: isolated in `schedule.py` with thorough tests.
+## Open Questions
+- Should the 9 paused Tody chores import paused (plan default), or be skipped?
+- Export for everyone, or admins only? Plan default: anyone can export; only admins can import.
+- Averie may have edited the CSV on the Mac (`~/www/homekeep/data/`). Import works from whichever file is uploaded, so no change needed; just use that copy.
