@@ -8,6 +8,7 @@ import voluptuous as vol
 
 from homeassistant.components import websocket_api
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import area_registry as ar
 
 from .const import DOMAIN
 
@@ -22,6 +23,8 @@ def async_register(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_rooms_set)
     websocket_api.async_register_command(hass, ws_tasks_list)
     websocket_api.async_register_command(hass, ws_task_create)
+    websocket_api.async_register_command(hass, ws_task_complete)
+    websocket_api.async_register_command(hass, ws_home)
 
 
 @websocket_api.websocket_command({vol.Required("type"): "homekeep/rooms/list"})
@@ -84,3 +87,52 @@ async def ws_task_create(
         connection.send_error(msg["id"], websocket_api.ERR_INVALID_FORMAT, str(err))
         return
     connection.send_result(msg["id"], {"task": task})
+
+
+def _person_for_user(hass: HomeAssistant, user_id: str | None) -> str | None:
+    """The person entity linked to a Home Assistant user, if any."""
+    if user_id is None:
+        return None
+    for state in hass.states.async_all("person"):
+        if state.attributes.get("user_id") == user_id:
+            return state.entity_id
+    return None
+
+
+def _area_names(hass: HomeAssistant) -> dict[str, str]:
+    return {a.id: a.name for a in ar.async_get(hass).async_list_areas()}
+
+
+@websocket_api.websocket_command({vol.Required("type"): "homekeep/home"})
+@websocket_api.async_response
+async def ws_home(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Everything the Home page needs: due checklist and today's completions."""
+    data = _data(hass)
+    names = _area_names(hass)
+    due = [{**t, "area_name": names.get(t["area_id"])} for t in data.due_tasks()]
+    done = [
+        {**r, "area_name": names.get(r["area_id"])} for r in await data.async_completed_today()
+    ]
+    connection.send_result(
+        msg["id"], {"today": data.today(), "due": due, "completed_today": done}
+    )
+
+
+@websocket_api.websocket_command(
+    {vol.Required("type"): "homekeep/task/complete", vol.Required("task_id"): str}
+)
+@websocket_api.async_response
+async def ws_task_complete(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    user_id = connection.user.id if connection.user else None
+    try:
+        record = await _data(hass).async_complete_task(
+            msg["task_id"], user_id=user_id, person=_person_for_user(hass, user_id)
+        )
+    except ValueError as err:
+        connection.send_error(msg["id"], websocket_api.ERR_NOT_FOUND, str(err))
+        return
+    connection.send_result(msg["id"], {"record": record})

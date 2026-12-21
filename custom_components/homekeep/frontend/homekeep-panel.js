@@ -53,6 +53,10 @@ const STYLE = `
                 background: none; color: var(--primary-text-color); border-left: 1px solid var(--divider-color); }
   .seg button:first-child { border-left: none; }
   .seg button.on { background: var(--primary-color); color: var(--text-primary-color); }
+  .row.check { cursor: pointer; }
+  .row.busy { opacity: 0.5; }
+  .row.done .name { color: var(--secondary-text-color); }
+  .row.done .t { text-decoration: line-through; }
   .row .sub { font-size: 13px; color: var(--secondary-text-color); margin-top: 2px; }
   .due { font-size: 13px; color: var(--secondary-text-color); white-space: nowrap; }
   .due.overdue { color: var(--error-color); }
@@ -76,6 +80,8 @@ class HomekeepPanel extends HTMLElement {
     this._rooms = null;
     this._roomId = null;
     this._tasks = null;
+    this._homeData = null; // { today, due, completed_today }
+    this._completing = new Set();
     this._saving = false;
     this._error = null;
     this._form = newForm();
@@ -105,8 +111,12 @@ class HomekeepPanel extends HTMLElement {
 
   async _load() {
     try {
-      const res = await this._hass.callWS({ type: "homekeep/rooms/list" });
-      this._rooms = res.rooms;
+      const [rooms, home] = await Promise.all([
+        this._hass.callWS({ type: "homekeep/rooms/list" }),
+        this._hass.callWS({ type: "homekeep/home" }),
+      ]);
+      this._rooms = rooms.rooms;
+      this._homeData = home;
       this._error = null;
     } catch (err) {
       this._error = err.message || String(err);
@@ -214,7 +224,27 @@ class HomekeepPanel extends HTMLElement {
     }
   }
 
+  async _complete(taskId) {
+    if (this._completing.has(taskId)) return;
+    this._completing.add(taskId);
+    this._render();
+    try {
+      await this._hass.callWS({ type: "homekeep/task/complete", task_id: taskId });
+      this._error = null;
+    } catch (err) {
+      this._error = err.message || String(err);
+    }
+    this._completing.delete(taskId);
+    if (this._view === "room") await this._loadTasks();
+    await this._load();
+  }
+
   _onChange(e) {
+    const done = e.target.closest("input[data-complete]");
+    if (done) {
+      if (done.checked) this._complete(done.dataset.complete);
+      return;
+    }
     const box = e.target.closest("input[data-area]");
     if (!box || !this._rooms) return;
     const enabled = new Set(this._rooms.filter((r) => r.enabled).map((r) => r.area_id));
@@ -253,20 +283,50 @@ class HomekeepPanel extends HTMLElement {
     return `<ha-icon icon="${esc(room.icon || "mdi:texture-box")}"></ha-icon>`;
   }
 
+  _checkRow(t, sub) {
+    const d = dueLabel(t.due);
+    const busy = this._completing.has(t.id);
+    return `<label class="row check ${busy ? "busy" : ""}">
+      <input type="checkbox" data-complete="${esc(t.id)}" ${busy ? "checked disabled" : ""}
+             aria-label="Mark ${esc(t.name)} done">
+      <div class="name">${esc(t.name)}<div class="sub">${esc(sub)}</div></div>
+      <span class="due ${d.cls}">${esc(d.text)}</span>
+    </label>`;
+  }
+
   _home() {
-    if (!this._rooms) return `<div class="empty">Loading…</div>`;
-    const rooms = this._rooms.filter((r) => r.enabled);
-    if (!rooms.length) {
-      return `<h2>Rooms</h2><div class="card"><div class="empty">No rooms yet. Use the settings button to choose which areas show up here.</div></div>`;
-    }
-    const buttons = rooms
+    if (!this._rooms || !this._homeData) return `<div class="empty">Loading…</div>`;
+    const h = this._homeData;
+    const due = h.due.length
+      ? h.due.map((t) => this._checkRow(t, t.area_name || "")).join("")
+      : `<div class="empty">Nothing due. Nice work.</div>`;
+    const doneRows = h.completed_today
       .map(
-        (r) => `<button class="room" data-action="room" data-area="${esc(r.area_id)}">
-          ${this._roomIcon(r)}<span class="name">${esc(r.name)}</span>
-        </button>`
+        (r) => `<div class="row done">
+          <input type="checkbox" checked disabled aria-label="Done">
+          <div class="name"><span class="t">${esc(r.task_name)}</span><div class="sub">${esc(r.area_name || "")}</div></div>
+          <span class="due">${esc(timeLabel(r.completed_at))}</span>
+        </div>`
       )
       .join("");
-    return `<h2>Rooms</h2><div class="rooms">${buttons}</div>`;
+    const completed = h.completed_today.length
+      ? `<h2>Completed today · ${h.completed_today.length}</h2><div class="card">${doneRows}</div>`
+      : "";
+
+    const rooms = this._rooms.filter((r) => r.enabled);
+    const roomGrid = rooms.length
+      ? `<div class="rooms">${rooms
+          .map(
+            (r) => `<button class="room" data-action="room" data-area="${esc(r.area_id)}">
+              ${this._roomIcon(r)}<span class="name">${esc(r.name)}</span>
+            </button>`
+          )
+          .join("")}</div>`
+      : `<div class="card"><div class="empty">No rooms yet. Use the settings button to choose which areas show up here.</div></div>`;
+
+    return `<h2>Due · ${h.due.length}</h2><div class="card">${due}</div>
+      ${completed}
+      <h2>Rooms</h2>${roomGrid}`;
   }
 
   _room() {
@@ -311,11 +371,7 @@ class HomekeepPanel extends HTMLElement {
     else
       list = this._tasks
         .map((t) => {
-          const d = dueLabel(t.due);
-          return `<div class="row">
-            <div class="name">${esc(t.name)}<div class="sub">${esc(scheduleLabel(t.recurrence))}</div></div>
-            <span class="due ${d.cls}">${esc(d.text)}</span>
-          </div>`;
+          return this._checkRow(t, scheduleLabel(t.recurrence));
         })
         .join("");
     return `<div class="card">${form}</div><h2>Tasks</h2><div class="card">${list}</div>`;
@@ -351,6 +407,10 @@ class HomekeepPanel extends HTMLElement {
 function todayIso() {
   const d = new Date();
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+function timeLabel(iso) {
+  return new Date(iso).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
 }
 
 function newForm() {

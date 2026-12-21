@@ -16,7 +16,8 @@ from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers.storage import Store
 
 from .const import DOMAIN
-from .schedule import Recurrence, first_due, parse_date
+from .history import History
+from .schedule import Recurrence, first_due, next_due_after_completion, parse_date
 
 STORAGE_KEY = f"{DOMAIN}.tasks"
 STORAGE_VERSION = 1
@@ -34,6 +35,7 @@ class HomekeepData:
         # so they start out hidden until someone turns them on.
         self.known_rooms: set[str] = set()
         self.tasks: dict[str, dict[str, Any]] = {}
+        self.history = History(hass)
 
     async def async_load(self) -> None:
         data = await self._store.async_load()
@@ -90,6 +92,56 @@ class HomekeepData:
             if t["area_id"] == area_id and t["completed_at"] is None
         ]
         return sorted(tasks, key=lambda t: (t["due"] or "9999-12-31", t["name"].casefold()))
+
+    def today(self) -> str:
+        """Today's date in Home Assistant's time zone."""
+        return dt_util.now().date().isoformat()
+
+    def due_tasks(self) -> list[dict[str, Any]]:
+        """Open tasks due today or earlier, plus one-offs with no deadline."""
+        today = self.today()
+        due = [
+            t
+            for t in self.tasks.values()
+            if t["completed_at"] is None and (t["due"] is None or t["due"] <= today)
+        ]
+        return sorted(due, key=lambda t: (t["due"] or today, t["name"].casefold()))
+
+    async def async_complete_task(
+        self, task_id: str, *, user_id: str | None, person: str | None
+    ) -> dict[str, Any]:
+        """Check a task off: record it in history and move its schedule on."""
+        task = self.tasks.get(task_id)
+        if task is None or task["completed_at"] is not None:
+            raise ValueError("That task doesn't exist or is already finished")
+        now = dt_util.now()
+        done_on = now.date()
+        rec = Recurrence.from_dict(task["recurrence"])
+        due = parse_date(task["due"]) if task["due"] else None
+        next_due = next_due_after_completion(rec, done_on, due)
+
+        record = {
+            "id": ulid_now(),
+            "task_id": task_id,
+            "task_name": task["name"],
+            "area_id": task["area_id"],
+            "user_id": user_id,
+            "person": person,
+            "completed_at": dt_util.utcnow().isoformat(),
+            "date": done_on.isoformat(),
+            "was_due": task["due"],
+        }
+        # Update the task before any await, so a double tap can't complete it twice.
+        task["last_completed"] = record["completed_at"]
+        task["due"] = next_due.isoformat() if next_due else None
+        if rec.type == "once":
+            task["completed_at"] = record["completed_at"]
+        await self.history.async_add(record)
+        await self.async_save()
+        return record
+
+    async def async_completed_today(self) -> list[dict[str, Any]]:
+        return await self.history.async_on_date(self.today())
 
     async def async_create_task(
         self,
