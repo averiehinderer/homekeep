@@ -67,6 +67,11 @@ const STYLE = `
   .dialog button { font: inherit; font-weight: 500; min-height: 40px; padding: 0 16px; border-radius: 8px;
                    border: none; cursor: pointer; background: none; color: var(--primary-color); }
   .dialog button.primary { background: var(--primary-color); color: var(--text-primary-color); }
+  .chip { display: inline-flex; align-items: center; gap: 6px; padding: 0 12px; min-height: 36px; border-radius: 18px;
+          border: 1px solid var(--divider-color); cursor: pointer; font-size: 14px; }
+  .chip.on { border-color: var(--primary-color); background: rgba(3,169,244,0.08); }
+  .chip input { width: 16px; height: 16px; }
+  .warn { color: var(--error-color); }
   .h2row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
   .seg.small button { min-height: 30px; font-size: 13px; padding: 0 10px; }
   .row.check { cursor: pointer; }
@@ -194,8 +199,14 @@ class HomekeepPanel extends HTMLElement {
 
   _assignPayload() {
     const who = this._form.who || "anyone";
-    if (who === "anyone" || who === "rotate") return { mode: who };
+    if (who === "anyone") return { mode: who };
+    if (who === "rotate") return { mode: "rotate", people: this._rotationMembers() };
     return { mode: "person", person: who };
+  }
+
+  _rotationMembers() {
+    const picked = this._form.rotation;
+    return this._people.map((p) => p.entity_id).filter((e) => !picked || picked.includes(e));
   }
 
   _personName(entityId) {
@@ -298,6 +309,15 @@ class HomekeepPanel extends HTMLElement {
   }
 
   _onChange(e) {
+    const member = e.target.closest("input[data-member]");
+    if (member) {
+      const set = new Set(this._rotationMembers());
+      if (member.checked) set.add(member.dataset.member);
+      else set.delete(member.dataset.member);
+      this._form.rotation = [...set];
+      this._render();
+      return;
+    }
     const done = e.target.closest("input[data-complete]");
     if (done) {
       if (!done.checked) return;
@@ -359,6 +379,20 @@ class HomekeepPanel extends HTMLElement {
       <div class="name">${esc(t.name)}<div class="sub">${esc(sub)}</div></div>
       <span class="due ${d.cls}">${esc(d.text)}</span>
     </label>`;
+  }
+
+  _rotationPicker(dis) {
+    const members = this._rotationMembers();
+    const chips = this._people
+      .map(
+        (p) => `<label class="chip ${members.includes(p.entity_id) ? "on" : ""}">
+          <input type="checkbox" data-member="${esc(p.entity_id)}" ${members.includes(p.entity_id) ? "checked" : ""} ${dis}>
+          ${esc(p.entity_id === this._me ? `${p.name} (me)` : p.name)}
+        </label>`
+      )
+      .join("");
+    const warn = members.length ? "" : `<span class="lbl hint-inline warn">Pick at least one person</span>`;
+    return `<div class="line"><span class="lbl">Between</span>${chips}${warn}</div>`;
   }
 
   _mineToggle() {
@@ -440,7 +474,7 @@ class HomekeepPanel extends HTMLElement {
         <div class="line">
           <input type="text" data-field="name" value="${esc(f.name)}" placeholder="Add a task, like “Wipe counters”"
                  maxlength="100" aria-label="Task name" required ${dis}>
-          <button type="submit" class="primary" ${dis}>Add</button>
+          <button type="submit" class="primary" ${dis || (f.who === "rotate" && !this._rotationMembers().length) ? "disabled" : ""}>Add</button>
         </div>
         <div class="line">
           <div class="seg" role="radiogroup" aria-label="Task type">
@@ -458,6 +492,7 @@ class HomekeepPanel extends HTMLElement {
               .join("")}
           </select>
         </div>
+        ${f.who === "rotate" ? this._rotationPicker(dis) : ""}
       </form>`;
     let list;
     if (!this._tasks) list = `<div class="empty">Loading…</div>`;
@@ -536,7 +571,8 @@ function cap(s) {
 }
 
 function newForm() {
-  return { name: "", type: "standard", every: "1", unit: "weeks", anchor: todayIso(), deadline: "", who: null };
+  // rotation: null = everyone; otherwise the person entity ids taking turns.
+  return { name: "", type: "standard", every: "1", unit: "weeks", anchor: todayIso(), deadline: "", who: null, rotation: null };
 }
 
 function everyText(rec) {

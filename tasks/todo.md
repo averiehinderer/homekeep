@@ -10,7 +10,7 @@
 - [x] **Task 5: Completing advances the schedule.** Hook `schedule.next_due_after_completion` into checking off: repeats count from the day done, fixed schedules jump to the next occurrence (missed ones don't stack), one-offs move to History. Date math already unit-tested in Task 3.
 
 ## Phase 3: Two-person household
-- [x] **Task 6: Assign to a person.** Who: Anyone, a specific person, or Take turns (rotates to the next person after whoever did it). Home shows yours + unassigned, with a Mine/Everyone switch.
+- [x] **Task 6: Assign to a person.** Who: Anyone, a specific person, or Take turns between chosen people (rotates to the next member after whoever did it). Home shows yours + unassigned, with a Mine/Everyone switch.
 - [ ] **Task 7: Live sync.** Websocket subscription pushes changes to all open clients.
 
 ## Phase 4: Widget and history

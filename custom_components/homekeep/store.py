@@ -119,8 +119,11 @@ class HomekeepData:
                 return p["entity_id"]
         return None
 
-    def _next_in_rotation(self, current: str | None) -> str | None:
+    def _next_in_rotation(self, current: str | None, members: list[str] | None) -> str | None:
+        """Next member after `current`, in name order. `members=None` means everyone."""
         order = [p["entity_id"] for p in self.people()]
+        if members is not None:
+            order = [e for e in order if e in members]
         if not order:
             return None
         if current not in order:
@@ -142,10 +145,17 @@ class HomekeepData:
                 raise ValueError(f"Unknown person: {person}")
             return {"mode": "person", "person": person}, person
         if mode == "rotate":
-            if not known:
-                raise ValueError("Rotation needs at least one person in Home Assistant")
+            members = assign.get("people")
+            if members is None:
+                members = known
+            if not isinstance(members, list) or not members:
+                raise ValueError("Pick at least one person to take turns")
+            unknown = [m for m in members if m not in known]
+            if unknown:
+                raise ValueError(f"Unknown person: {', '.join(unknown)}")
+            members = [k for k in known if k in members]  # dedupe, rotation order
             start = assign.get("person") or creator
-            return {"mode": "rotate"}, start if start in known else known[0]
+            return {"mode": "rotate", "people": members}, start if start in members else members[0]
         raise ValueError(f"Unknown assignment: {mode}")
 
     def due_tasks(self, person: str | None = None) -> list[dict[str, Any]]:
@@ -194,7 +204,10 @@ class HomekeepData:
             task["completed_at"] = record["completed_at"]
         elif task["assign"]["mode"] == "rotate":
             # Pass it on to whoever is next after the person who did it.
-            task["assignee"] = self._next_in_rotation(person or task["assignee"])
+            members = task["assign"].get("people")
+            # Next after whoever did it; if they're not in the rotation, after whose turn it was.
+            base = person if person and (members is None or person in members) else task["assignee"]
+            task["assignee"] = self._next_in_rotation(base, members)
         await self.history.async_add(record)
         await self.async_save()
         return record

@@ -22,6 +22,7 @@ async def _ready(hass, hass_ws_client, hass_admin_user, freezer):
     await hass.config.async_set_time_zone("America/Los_Angeles")
     hass.states.async_set("person.averie", "home", {"friendly_name": "Averie", "user_id": hass_admin_user.id})
     hass.states.async_set("person.jamie", "home", {"friendly_name": "Jamie", "user_id": "jamie-user"})
+    hass.states.async_set("person.guest", "home", {"friendly_name": "Guest"})
     kitchen = ar.async_get(hass).async_create("Kitchen")
     assert await async_setup_component(hass, "http", {})
     entry = MockConfigEntry(domain=DOMAIN, data={})
@@ -42,7 +43,7 @@ async def _create(client, **kw):
 async def test_people_list(hass, hass_ws_client, hass_admin_user, freezer):
     _, client = await _ready(hass, hass_ws_client, hass_admin_user, freezer)
     res = (await _ws(client, {"type": "homekeep/people"}))["result"]
-    assert [p["entity_id"] for p in res["people"]] == ["person.averie", "person.jamie"]
+    assert [p["entity_id"] for p in res["people"]] == ["person.averie", "person.guest", "person.jamie"]
     assert res["me"] == "person.averie"
 
 
@@ -65,8 +66,8 @@ async def test_home_shows_mine_and_unassigned(hass, hass_ws_client, hass_admin_u
 async def test_rotation_passes_to_next_person(hass, hass_ws_client, hass_admin_user, freezer):
     kitchen, client = await _ready(hass, hass_ws_client, hass_admin_user, freezer)
     task = await _create(client, name="Dishes", area_id=kitchen.id, recurrence=DAILY,
-                         assign={"mode": "rotate"})
-    assert task["assign"] == {"mode": "rotate"}
+                         assign={"mode": "rotate", "people": ["person.jamie", "person.averie"]})
+    assert task["assign"] == {"mode": "rotate", "people": ["person.averie", "person.jamie"]}
     assert task["assignee"] == "person.averie"  # starts with whoever created it
 
     await _ws(client, {"type": "homekeep/task/complete", "task_id": task["id"]})
@@ -84,7 +85,8 @@ async def test_rotation_passes_to_next_person(hass, hass_ws_client, hass_admin_u
 async def test_rotation_wraps(hass, hass_ws_client, hass_admin_user, freezer):
     kitchen, client = await _ready(hass, hass_ws_client, hass_admin_user, freezer)
     task = await _create(client, name="Dishes", area_id=kitchen.id, recurrence=DAILY,
-                         assign={"mode": "rotate", "person": "person.jamie"})
+                         assign={"mode": "rotate", "person": "person.jamie",
+                                 "people": ["person.averie", "person.jamie"]})
     assert task["assignee"] == "person.jamie"
     data = hass.data[DOMAIN]["data"]
     # Jamie completes (simulated directly, since the test client is Averie).
@@ -110,3 +112,41 @@ async def test_unlinked_user_sees_everything(hass, hass_ws_client, hass_admin_us
     home = (await _ws(client, {"type": "homekeep/home"}))["result"]
     assert home["me"] is None
     assert [t["name"] for t in home["due"]] == ["Jamie's"]
+
+
+async def test_rotation_only_among_members(hass, hass_ws_client, hass_admin_user, freezer):
+    kitchen, client = await _ready(hass, hass_ws_client, hass_admin_user, freezer)
+    task = await _create(client, name="Dishes", area_id=kitchen.id, recurrence=DAILY,
+                         assign={"mode": "rotate", "people": ["person.averie", "person.jamie"]})
+    data = hass.data[DOMAIN]["data"]
+    seen = []
+    for _ in range(4):
+        seen.append(data.tasks[task["id"]]["assignee"])
+        await data.async_complete_task(task["id"], user_id=None, person=data.tasks[task["id"]]["assignee"])
+    assert seen == ["person.averie", "person.jamie", "person.averie", "person.jamie"]
+
+
+async def test_non_member_completing_keeps_order(hass, hass_ws_client, hass_admin_user, freezer):
+    kitchen, client = await _ready(hass, hass_ws_client, hass_admin_user, freezer)
+    task = await _create(client, name="Dishes", area_id=kitchen.id, recurrence=DAILY,
+                         assign={"mode": "rotate", "people": ["person.averie", "person.jamie"]})
+    data = hass.data[DOMAIN]["data"]
+    # The guest helps out on Averie's turn: it moves on to Jamie, not to the guest's "next".
+    await data.async_complete_task(task["id"], user_id=None, person="person.guest")
+    assert data.tasks[task["id"]]["assignee"] == "person.jamie"
+
+
+async def test_creator_outside_rotation_starts_with_first_member(hass, hass_ws_client, hass_admin_user, freezer):
+    kitchen, client = await _ready(hass, hass_ws_client, hass_admin_user, freezer)
+    task = await _create(client, name="Dishes", area_id=kitchen.id, recurrence=DAILY,
+                         assign={"mode": "rotate", "people": ["person.jamie", "person.guest"]})
+    assert task["assignee"] == "person.guest"  # first by name; Averie isn't in it
+
+
+async def test_rotation_needs_members(hass, hass_ws_client, hass_admin_user, freezer):
+    kitchen, client = await _ready(hass, hass_ws_client, hass_admin_user, freezer)
+    for people, needle in [([], "at least one"), (["person.nobody"], "Unknown person")]:
+        res = await _ws(client, {"type": "homekeep/task/create", "name": "X", "area_id": kitchen.id,
+                                 "assign": {"mode": "rotate", "people": people}})
+        assert not res["success"]
+        assert needle in res["error"]["message"]
