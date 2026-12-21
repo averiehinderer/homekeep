@@ -11,7 +11,7 @@
 
 ## Phase 3: Two-person household
 - [x] **Task 6: Assign to a person.** Who: Anyone, a specific person, or Take turns between chosen people (rotates to the next member after whoever did it). Home shows yours + unassigned, with a Mine/Everyone switch.
-- [ ] **Task 7: Live sync.** Websocket subscription pushes changes to all open clients.
+- [x] **Task 7: Live sync.** `homekeep/subscribe` pushes a change event to every open page (tasks, completions, rooms, HA areas, people). Pages also refresh on returning Home, on reopening the app, and at midnight.
 
 ## Phase 4: Widget and history
 - [ ] **Task 8: Count sensors.** Due and done-today per person plus household; midnight reset.

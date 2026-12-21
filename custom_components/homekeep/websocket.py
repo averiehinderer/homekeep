@@ -9,8 +9,9 @@ import voluptuous as vol
 from homeassistant.components import websocket_api
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import area_registry as ar
+from homeassistant.helpers.dispatcher import async_dispatcher_connect
 
-from .const import DOMAIN
+from .const import DOMAIN, SIGNAL_UPDATED
 
 
 def _data(hass: HomeAssistant):
@@ -26,6 +27,7 @@ def async_register(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_task_complete)
     websocket_api.async_register_command(hass, ws_home)
     websocket_api.async_register_command(hass, ws_people)
+    websocket_api.async_register_command(hass, ws_subscribe)
 
 
 @websocket_api.websocket_command({vol.Required("type"): "homekeep/rooms/list"})
@@ -152,3 +154,18 @@ async def ws_task_complete(
         connection.send_error(msg["id"], websocket_api.ERR_NOT_FOUND, str(err))
         return
     connection.send_result(msg["id"], {"record": record})
+
+
+@websocket_api.websocket_command({vol.Required("type"): "homekeep/subscribe"})
+@callback
+def ws_subscribe(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Send an event whenever chores, rooms or people change, so pages can refresh."""
+
+    @callback
+    def forward() -> None:
+        connection.send_message(websocket_api.event_message(msg["id"], {"changed": True}))
+
+    connection.subscriptions[msg["id"]] = async_dispatcher_connect(hass, SIGNAL_UPDATED, forward)
+    connection.send_result(msg["id"])

@@ -13,9 +13,10 @@ from homeassistant.util.ulid import ulid_now
 
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import area_registry as ar
+from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.storage import Store
 
-from .const import DOMAIN
+from .const import DOMAIN, SIGNAL_UPDATED
 from .history import History
 from .schedule import Recurrence, first_due, next_due_after_completion, parse_date
 
@@ -58,6 +59,8 @@ class HomekeepData:
                 "tasks": list(self.tasks.values()),
             }
         )
+        # Every change goes through here: tell open Chores pages to refresh.
+        async_dispatcher_send(self.hass, SIGNAL_UPDATED)
 
     def rooms(self) -> list[dict[str, Any]]:
         """All current HA areas, sorted by name, with an enabled flag."""

@@ -116,6 +116,53 @@ class HomekeepPanel extends HTMLElement {
     const first = !this._hass;
     this._hass = hass;
     if (first) this._load();
+    this._subscribe();
+  }
+
+  // Live updates: Home Assistant sends an event whenever chores, rooms or
+  // people change (from any device), and the page reloads what it shows.
+  async _subscribe() {
+    if (this._unsub || this._subscribing || !this._hass || !this.isConnected) return;
+    this._subscribing = true;
+    try {
+      this._unsub = await this._hass.connection.subscribeMessage(() => this._refreshSoon(), {
+        type: "homekeep/subscribe",
+      });
+    } catch (err) {
+      console.warn("homekeep: live updates unavailable", err);
+    }
+    this._subscribing = false;
+  }
+
+  _refreshSoon() {
+    clearTimeout(this._refreshTimer);
+    this._refreshTimer = setTimeout(() => this._refresh(), 250);
+  }
+
+  async _refresh() {
+    if (!this._hass) return;
+    if (this._view === "room") await this._loadTasks();
+    await this._load();
+  }
+
+  _scheduleMidnight() {
+    clearTimeout(this._midnightTimer);
+    const now = new Date();
+    const next = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 5);
+    this._midnightTimer = setTimeout(() => {
+      this._refresh();
+      this._scheduleMidnight();
+    }, next - now);
+  }
+
+  disconnectedCallback() {
+    if (this._unsub) {
+      this._unsub();
+      this._unsub = null;
+    }
+    clearTimeout(this._midnightTimer);
+    clearTimeout(this._refreshTimer);
+    document.removeEventListener("visibilitychange", this._onVisible);
   }
 
   set narrow(narrow) {
@@ -124,6 +171,15 @@ class HomekeepPanel extends HTMLElement {
   }
 
   connectedCallback() {
+    this._onVisible ??= () => {
+      if (document.visibilityState === "visible") this._refresh();
+    };
+    document.addEventListener("visibilitychange", this._onVisible);
+    this._scheduleMidnight();
+    if (this._hass) {
+      this._subscribe();
+      this._refresh(); // catch up on anything missed while away
+    }
     if (!this.shadowRoot) {
       this.attachShadow({ mode: "open" });
       this.shadowRoot.addEventListener("click", (e) => this._onClick(e));
@@ -275,6 +331,7 @@ class HomekeepPanel extends HTMLElement {
       this._tasks = null;
       this._form = { ...newForm(), who: this._people.length > 1 ? "rotate" : "anyone" };
       this._render();
+      this._load();
     } else if (action === "room") {
       this._openRoom(btn.dataset.area);
     } else if (action === "confirm-yes") {
@@ -546,10 +603,30 @@ class HomekeepPanel extends HTMLElement {
 
   _render() {
     if (!this.shadowRoot) return;
+    // Re-rendering replaces the DOM; keep focus and caret in the field being typed in.
+    const active = this.shadowRoot.activeElement;
+    const field = active?.dataset?.field;
+    let caret = null;
+    try {
+      caret = field && active.selectionStart != null ? [active.selectionStart, active.selectionEnd] : null;
+    } catch (_) {
+      caret = null; // some input types don't support selection
+    }
     const body =
       this._view === "rooms-settings" ? this._settings() : this._view === "room" ? this._room() : this._home();
     const error = this._error ? `<div class="error">${esc(this._error)}</div>` : "";
     this.shadowRoot.innerHTML = `<style>${STYLE}</style>${this._header()}<main>${error}${body}</main>${this._dialog()}`;
+    if (field) {
+      const el = this.shadowRoot.querySelector(`[data-field="${field}"]`);
+      if (el && !el.disabled) {
+        el.focus();
+        if (caret) {
+          try {
+            el.setSelectionRange(caret[0], caret[1]);
+          } catch (_) {}
+        }
+      }
+    }
   }
 }
 

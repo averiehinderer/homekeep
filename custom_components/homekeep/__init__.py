@@ -3,12 +3,17 @@
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Mapping
 from pathlib import Path
+from typing import Any
 
 from homeassistant.components import frontend, panel_custom
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.const import EVENT_STATE_CHANGED
+from homeassistant.core import Event, HomeAssistant, callback
+from homeassistant.helpers import area_registry as ar
+from homeassistant.helpers.dispatcher import async_dispatcher_send
 
 from . import websocket
 from .const import (
@@ -17,6 +22,7 @@ from .const import (
     PANEL_ICON,
     PANEL_TITLE,
     PANEL_URL_PATH,
+    SIGNAL_UPDATED,
     STATIC_URL,
 )
 from .store import HomekeepData
@@ -36,6 +42,27 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     await data.async_load()
     domain_data = hass.data.setdefault(DOMAIN, {})
     domain_data["data"] = data
+    # Areas and people live in Home Assistant; refresh pages when they change.
+    @callback
+    def _changed(_event: Event | None = None) -> None:
+        async_dispatcher_send(hass, SIGNAL_UPDATED)
+
+    @callback
+    def _is_person(event_data: Mapping[str, Any]) -> bool:
+        """A person added, removed, renamed or re-linked; not location updates."""
+        if not event_data["entity_id"].startswith("person."):
+            return False
+        old, new = event_data.get("old_state"), event_data.get("new_state")
+        if old is None or new is None:
+            return True
+        keys = ("friendly_name", "user_id")
+        return any(old.attributes.get(k) != new.attributes.get(k) for k in keys)
+
+    entry.async_on_unload(hass.bus.async_listen(ar.EVENT_AREA_REGISTRY_UPDATED, _changed))
+    entry.async_on_unload(
+        hass.bus.async_listen(EVENT_STATE_CHANGED, _changed, event_filter=_is_person)
+    )
+
     if not domain_data.get("ws_registered"):
         websocket.async_register(hass)
         domain_data["ws_registered"] = True
