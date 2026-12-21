@@ -2,7 +2,7 @@
 
 ## Phase 1: Foundation
 - [x] **Task 1: Chores page in the sidebar.** Integration with a single-instance config flow registers a custom panel. Accept: after adding the integration, "Chores" appears in the sidebar and renders a placeholder; unloading removes it. Test: `pytest tests/test_init.py`.
-- [ ] **Task 2: Configurable room list.** Read HA areas; settings screen picks which show. Accept: choices persist across restart; new HA areas appear as unselected. Test: `pytest tests/test_rooms.py`.
+- [x] **Task 2: Configurable room list.** Read HA areas; settings screen picks which show. Accept: choices persist across restart; areas existing at first setup start enabled; HA areas added later appear unselected. Test: `pytest tests/test_rooms.py`.
 
 ## Phase 2: Core loop
 - [ ] **Task 3: Add a one-off task in a room.** Room view with add form; websocket `homekeep/task/create`.
