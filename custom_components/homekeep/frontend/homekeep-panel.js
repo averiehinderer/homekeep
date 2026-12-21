@@ -53,6 +53,20 @@ const STYLE = `
                 background: none; color: var(--primary-text-color); border-left: 1px solid var(--divider-color); }
   .seg button:first-child { border-left: none; }
   .seg button.on { background: var(--primary-color); color: var(--text-primary-color); }
+  .columns { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; align-items: start; }
+  .columns section { min-width: 0; }
+  @media (max-width: 600px) { .columns { grid-template-columns: 1fr; gap: 0; } }
+  .scrim { position: fixed; inset: 0; background: rgba(0,0,0,0.4); z-index: 10; }
+  .dialog { position: fixed; z-index: 11; left: 50%; top: 50%; transform: translate(-50%, -50%);
+            width: min(360px, calc(100vw - 32px)); box-sizing: border-box; padding: 20px 24px 12px;
+            background: var(--card-background-color); color: var(--primary-text-color);
+            border-radius: var(--ha-dialog-border-radius, 16px); box-shadow: 0 8px 24px rgba(0,0,0,0.3); }
+  .dialog h3 { margin: 0 0 8px; font-size: 18px; font-weight: 500; }
+  .dialog p { margin: 0 0 16px; color: var(--secondary-text-color); min-height: 1em; }
+  .dialog .actions { display: flex; justify-content: flex-end; gap: 8px; }
+  .dialog button { font: inherit; font-weight: 500; min-height: 40px; padding: 0 16px; border-radius: 8px;
+                   border: none; cursor: pointer; background: none; color: var(--primary-color); }
+  .dialog button.primary { background: var(--primary-color); color: var(--text-primary-color); }
   .row.check { cursor: pointer; }
   .row.busy { opacity: 0.5; }
   .row.done .name { color: var(--secondary-text-color); }
@@ -83,6 +97,7 @@ class HomekeepPanel extends HTMLElement {
     this._homeData = null; // { today, due, completed_today }
     this._completing = new Set();
     this._saving = false;
+    this._confirmId = null;
     this._error = null;
     this._form = newForm();
   }
@@ -105,6 +120,12 @@ class HomekeepPanel extends HTMLElement {
       this.shadowRoot.addEventListener("change", (e) => this._onChange(e));
       this.shadowRoot.addEventListener("submit", (e) => this._onSubmit(e));
       this.shadowRoot.addEventListener("input", (e) => this._onInput(e));
+      this.shadowRoot.addEventListener("keydown", (e) => {
+        if (e.key === "Escape" && this._confirmId) {
+          this._confirmId = null;
+          this._render();
+        }
+      });
     }
     this._render();
   }
@@ -218,6 +239,13 @@ class HomekeepPanel extends HTMLElement {
       this._render();
     } else if (action === "room") {
       this._openRoom(btn.dataset.area);
+    } else if (action === "confirm-yes") {
+      const id = this._confirmId;
+      this._confirmId = null;
+      this._complete(id);
+    } else if (action === "confirm-no") {
+      this._confirmId = null;
+      this._render();
     } else if (action === "type") {
       this._form.type = btn.dataset.type;
       this._render();
@@ -242,7 +270,16 @@ class HomekeepPanel extends HTMLElement {
   _onChange(e) {
     const done = e.target.closest("input[data-complete]");
     if (done) {
-      if (done.checked) this._complete(done.dataset.complete);
+      if (!done.checked) return;
+      if (this._view === "room") {
+        // In a room, ask first: these are often not due yet.
+        done.checked = false;
+        this._confirmId = done.dataset.complete;
+        this._render();
+        this.shadowRoot.querySelector(".dialog [data-action=confirm-yes]")?.focus();
+      } else {
+        this._complete(done.dataset.complete);
+      }
       return;
     }
     const box = e.target.closest("input[data-area]");
@@ -310,8 +347,8 @@ class HomekeepPanel extends HTMLElement {
       )
       .join("");
     const completed = h.completed_today.length
-      ? `<h2>Completed today · ${h.completed_today.length}</h2><div class="card">${doneRows}</div>`
-      : "";
+      ? doneRows
+      : `<div class="empty">Nothing checked off yet today.</div>`;
 
     const rooms = this._rooms.filter((r) => r.enabled);
     const roomGrid = rooms.length
@@ -324,8 +361,10 @@ class HomekeepPanel extends HTMLElement {
           .join("")}</div>`
       : `<div class="card"><div class="empty">No rooms yet. Use the settings button to choose which areas show up here.</div></div>`;
 
-    return `<h2>Due · ${h.due.length}</h2><div class="card">${due}</div>
-      ${completed}
+    return `<div class="columns">
+        <section><h2>Due · ${h.due.length}</h2><div class="card">${due}</div></section>
+        <section><h2>Completed today · ${h.completed_today.length}</h2><div class="card">${completed}</div></section>
+      </div>
       <h2>Rooms</h2>${roomGrid}`;
   }
 
@@ -377,6 +416,26 @@ class HomekeepPanel extends HTMLElement {
     return `<div class="card">${form}</div><h2>Tasks</h2><div class="card">${list}</div>`;
   }
 
+  _dialog() {
+    if (!this._confirmId) return "";
+    const t = this._tasks?.find((x) => x.id === this._confirmId);
+    if (!t) return "";
+    const d = dueLabel(t.due);
+    let when = "";
+    if (d.cls === "overdue") when = `It's ${d.text}.`;
+    else if (d.cls === "today") when = "It's due today.";
+    else if (t.due) when = `It's not due until ${longDate(t.due)}.`;
+    return `<div class="scrim" data-action="confirm-no"></div>
+      <div class="dialog" role="alertdialog" aria-modal="true" aria-labelledby="dlg-title">
+        <h3 id="dlg-title">Mark “${esc(t.name)}” done?</h3>
+        <p>${esc(when)}</p>
+        <div class="actions">
+          <button data-action="confirm-no">Cancel</button>
+          <button class="primary" data-action="confirm-yes">Mark done</button>
+        </div>
+      </div>`;
+  }
+
   _settings() {
     if (!this._rooms) return `<div class="empty">Loading…</div>`;
     if (!this._rooms.length) {
@@ -400,13 +459,17 @@ class HomekeepPanel extends HTMLElement {
     const body =
       this._view === "rooms-settings" ? this._settings() : this._view === "room" ? this._room() : this._home();
     const error = this._error ? `<div class="error">${esc(this._error)}</div>` : "";
-    this.shadowRoot.innerHTML = `<style>${STYLE}</style>${this._header()}<main>${error}${body}</main>`;
+    this.shadowRoot.innerHTML = `<style>${STYLE}</style>${this._header()}<main>${error}${body}</main>${this._dialog()}`;
   }
 }
 
 function todayIso() {
   const d = new Date();
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+function longDate(iso) {
+  return new Date(`${iso}T00:00`).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
 }
 
 function timeLabel(iso) {
