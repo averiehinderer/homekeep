@@ -11,7 +11,7 @@ const STYLE = `
   header button { background: none; border: none; color: inherit; cursor: pointer;
                   width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center; }
   header button:hover { background: rgba(255,255,255,0.12); }
-  main { max-width: 720px; margin: 0 auto; padding: 16px; }
+  main { padding: 16px; }
   h2 { font-size: 14px; font-weight: 500; text-transform: uppercase; letter-spacing: 0.04em;
        color: var(--secondary-text-color); margin: 8px 4px; }
   .card { background: var(--card-background-color); border-radius: var(--ha-card-border-radius, 12px);
@@ -24,6 +24,18 @@ const STYLE = `
   .row .name { flex: 1; }
   label.row { cursor: pointer; }
   input[type=checkbox] { width: 20px; height: 20px; accent-color: var(--primary-color); margin: 0; }
+  .rooms { display: grid; gap: 12px;
+           grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); }
+  .room { display: flex; flex-direction: column; align-items: center; justify-content: center;
+          gap: 8px; height: 112px; padding: 12px; box-sizing: border-box; cursor: pointer;
+          background: var(--card-background-color); color: var(--primary-text-color);
+          border: 1px solid var(--divider-color); border-radius: var(--ha-card-border-radius, 12px);
+          box-shadow: var(--ha-card-box-shadow, none); font: inherit; text-align: center; }
+  .room:hover { border-color: var(--primary-color); }
+  .room:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
+  .room ha-icon { --mdc-icon-size: 32px; color: var(--primary-color); }
+  .room .name { font-size: 15px; line-height: 1.25; width: 100%; overflow: hidden;
+                display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
   .empty, .error { padding: 16px; color: var(--secondary-text-color); }
   .error { color: var(--error-color); }
   .hint { color: var(--secondary-text-color); font-size: 14px; margin: 0 4px 12px; }
@@ -138,12 +150,17 @@ class HomekeepPanel extends HTMLElement {
   _home() {
     if (!this._rooms) return `<div class="empty">Loading…</div>`;
     const rooms = this._rooms.filter((r) => r.enabled);
-    const list = rooms.length
-      ? rooms
-          .map((r) => `<div class="row">${this._roomIcon(r)}<span class="name">${esc(r.name)}</span></div>`)
-          .join("")
-      : `<div class="empty">No rooms yet. Use the settings button to choose which areas show up here.</div>`;
-    return `<h2>Rooms</h2><div class="card">${list}</div>`;
+    if (!rooms.length) {
+      return `<h2>Rooms</h2><div class="card"><div class="empty">No rooms yet. Use the settings button to choose which areas show up here.</div></div>`;
+    }
+    const buttons = rooms
+      .map(
+        (r) => `<button class="room" data-action="room" data-area="${esc(r.area_id)}">
+          ${this._roomIcon(r)}<span class="name">${esc(r.name)}</span>
+        </button>`
+      )
+      .join("");
+    return `<h2>Rooms</h2><div class="rooms">${buttons}</div>`;
   }
 
   _settings() {
