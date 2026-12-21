@@ -14,7 +14,7 @@
 - [x] **Task 7: Live sync.** `homekeep/subscribe` pushes a change event to every open page (tasks, completions, rooms, HA areas, people). Pages also refresh on returning Home, on reopening the app, and at midnight.
 
 ## Phase 4: Widget and history
-- [ ] **Task 8: Count sensors.** Due and done-today per person plus household; midnight reset.
+- [x] **Task 8: Count sensors.** `sensor.chores_<person>_due` / `_done_today` (their tasks + unassigned) and `sensor.chores_household_due` / `_done_today`. Update on every change; midnight tick resets them. New HA people get counters automatically.
 - [ ] **Task 9: Android widget.** Template widget + pinned shortcut that opens the person's list. Check refresh and tap behaviour on a real phone first.
 - [ ] **Task 10: History view and logbook.** Paged history (overall and per room); logbook entry per completion; finished one-offs appear here.
 

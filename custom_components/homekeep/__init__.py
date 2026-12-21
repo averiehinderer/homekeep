@@ -11,7 +11,9 @@ from homeassistant.components import frontend, panel_custom
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EVENT_STATE_CHANGED
+from homeassistant.const import Platform
 from homeassistant.core import Event, HomeAssistant, callback
+from homeassistant.helpers.event import async_track_time_change
 from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 
@@ -27,6 +29,7 @@ from .const import (
 )
 from .store import HomekeepData
 
+PLATFORMS = [Platform.SENSOR]
 FRONTEND_DIR = Path(__file__).parent / "frontend"
 _STATIC_REGISTERED = f"{DOMAIN}_static_registered"
 PANEL_JS = "homekeep-panel.js"
@@ -59,6 +62,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         return any(old.attributes.get(k) != new.attributes.get(k) for k in keys)
 
     entry.async_on_unload(hass.bus.async_listen(ar.EVENT_AREA_REGISTRY_UPDATED, _changed))
+    # A new day: counters reset, new chores come due, open pages refresh.
+    entry.async_on_unload(
+        async_track_time_change(hass, _changed, hour=0, minute=0, second=1)
+    )
     entry.async_on_unload(
         hass.bus.async_listen(EVENT_STATE_CHANGED, _changed, event_filter=_is_person)
     )
@@ -86,11 +93,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         embed_iframe=False,
         require_admin=False,
     )
+    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     return True
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    """Remove the Chores sidebar panel."""
+    """Remove the Chores sidebar panel and counters."""
+    if not await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
+        return False
     frontend.async_remove_panel(hass, PANEL_URL_PATH)
     hass.data[DOMAIN].pop("data", None)
     return True

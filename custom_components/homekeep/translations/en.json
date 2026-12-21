@@ -9,5 +9,15 @@
     "abort": {
       "single_instance_allowed": "Chores is already set up."
     }
+  },
+  "entity": {
+    "sensor": {
+      "due": {
+        "name": "Due"
+      },
+      "done_today": {
+        "name": "Done today"
+      }
+    }
   }
 }
