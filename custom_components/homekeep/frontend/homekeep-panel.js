@@ -67,6 +67,8 @@ const STYLE = `
   .dialog button { font: inherit; font-weight: 500; min-height: 40px; padding: 0 16px; border-radius: 8px;
                    border: none; cursor: pointer; background: none; color: var(--primary-color); }
   .dialog button.primary { background: var(--primary-color); color: var(--text-primary-color); }
+  .h2row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .seg.small button { min-height: 30px; font-size: 13px; padding: 0 10px; }
   .row.check { cursor: pointer; }
   .row.busy { opacity: 0.5; }
   .row.done .name { color: var(--secondary-text-color); }
@@ -94,7 +96,10 @@ class HomekeepPanel extends HTMLElement {
     this._rooms = null;
     this._roomId = null;
     this._tasks = null;
-    this._homeData = null; // { today, due, completed_today }
+    this._homeData = null; // { today, me, due, completed_today }
+    this._people = [];
+    this._me = null;
+    this._everyone = false;
     this._completing = new Set();
     this._saving = false;
     this._confirmId = null;
@@ -132,11 +137,15 @@ class HomekeepPanel extends HTMLElement {
 
   async _load() {
     try {
-      const [rooms, home] = await Promise.all([
+      const [rooms, home, people] = await Promise.all([
         this._hass.callWS({ type: "homekeep/rooms/list" }),
-        this._hass.callWS({ type: "homekeep/home" }),
+        this._hass.callWS({ type: "homekeep/home", everyone: this._everyone }),
+        this._hass.callWS({ type: "homekeep/people" }),
       ]);
       this._rooms = rooms.rooms;
+      this._people = people.people;
+      this._me = people.me;
+      if (this._form.who === null) this._form.who = this._people.length > 1 ? "rotate" : "anyone";
       this._homeData = home;
       this._error = null;
     } catch (err) {
@@ -183,6 +192,23 @@ class HomekeepPanel extends HTMLElement {
     this._form[field.dataset.field] = field.value;
   }
 
+  _assignPayload() {
+    const who = this._form.who || "anyone";
+    if (who === "anyone" || who === "rotate") return { mode: who };
+    return { mode: "person", person: who };
+  }
+
+  _personName(entityId) {
+    return this._people.find((p) => p.entity_id === entityId)?.name || entityId;
+  }
+
+  _whoLabel(t) {
+    const mode = t.assign?.mode || "anyone";
+    if (mode === "anyone") return "Anyone";
+    const name = t.assignee === this._me ? "you" : this._personName(t.assignee);
+    return mode === "rotate" ? (name === "you" ? "Your turn" : `${name}'s turn`) : cap(name);
+  }
+
   _recurrencePayload() {
     const f = this._form;
     if (f.type === "once") return { type: "once" };
@@ -207,6 +233,7 @@ class HomekeepPanel extends HTMLElement {
         area_id: this._roomId,
         recurrence: this._recurrencePayload(),
         deadline: this._form.type === "once" && this._form.deadline ? this._form.deadline : null,
+        assign: this._assignPayload(),
       });
       this._error = null;
       ok = true;
@@ -235,7 +262,7 @@ class HomekeepPanel extends HTMLElement {
       this._view = "home";
       this._roomId = null;
       this._tasks = null;
-      this._form = newForm();
+      this._form = { ...newForm(), who: this._people.length > 1 ? "rotate" : "anyone" };
       this._render();
     } else if (action === "room") {
       this._openRoom(btn.dataset.area);
@@ -246,6 +273,9 @@ class HomekeepPanel extends HTMLElement {
     } else if (action === "confirm-no") {
       this._confirmId = null;
       this._render();
+    } else if (action === "everyone") {
+      this._everyone = btn.dataset.value === "1";
+      this._load();
     } else if (action === "type") {
       this._form.type = btn.dataset.type;
       this._render();
@@ -331,11 +361,23 @@ class HomekeepPanel extends HTMLElement {
     </label>`;
   }
 
+  _mineToggle() {
+    const b = (val, label) =>
+      `<button type="button" role="radio" aria-checked="${this._everyone === (val === "1")}"
+               class="${this._everyone === (val === "1") ? "on" : ""}" data-action="everyone" data-value="${val}">${label}</button>`;
+    return `<div class="seg small" role="radiogroup" aria-label="Whose tasks">${b("0", "Mine")}${b("1", "Everyone")}</div>`;
+  }
+
   _home() {
     if (!this._rooms || !this._homeData) return `<div class="empty">Loading…</div>`;
     const h = this._homeData;
     const due = h.due.length
-      ? h.due.map((t) => this._checkRow(t, t.area_name || "")).join("")
+      ? h.due
+          .map((t) => {
+            const who = t.assignee && t.assignee !== this._me ? ` · ${this._personName(t.assignee)}` : "";
+            return this._checkRow(t, `${t.area_name || ""}${who}`);
+          })
+          .join("")
       : `<div class="empty">Nothing due. Nice work.</div>`;
     const doneRows = h.completed_today
       .map(
@@ -362,7 +404,10 @@ class HomekeepPanel extends HTMLElement {
       : `<div class="card"><div class="empty">No rooms yet. Use the settings button to choose which areas show up here.</div></div>`;
 
     return `<div class="columns">
-        <section><h2>Due · ${h.due.length}</h2><div class="card">${due}</div></section>
+        <section>
+          <div class="h2row"><h2>Due · ${h.due.length}</h2>${this._me ? this._mineToggle() : ""}</div>
+          <div class="card">${due}</div>
+        </section>
         <section><h2>Completed today · ${h.completed_today.length}</h2><div class="card">${completed}</div></section>
       </div>
       <h2>Rooms</h2>${roomGrid}`;
@@ -403,6 +448,16 @@ class HomekeepPanel extends HTMLElement {
           </div>
         </div>
         <div class="line options">${options}</div>
+        <div class="line">
+          <span class="lbl">Who</span>
+          <select data-field="who" aria-label="Who does it" ${dis}>
+            <option value="anyone" ${f.who === "anyone" ? "selected" : ""}>Anyone</option>
+            ${this._people.length > 1 ? `<option value="rotate" ${f.who === "rotate" ? "selected" : ""}>Take turns</option>` : ""}
+            ${this._people
+              .map((p) => `<option value="${esc(p.entity_id)}" ${f.who === p.entity_id ? "selected" : ""}>${esc(p.entity_id === this._me ? `${p.name} (me)` : p.name)}</option>`)
+              .join("")}
+          </select>
+        </div>
       </form>`;
     let list;
     if (!this._tasks) list = `<div class="empty">Loading…</div>`;
@@ -410,7 +465,7 @@ class HomekeepPanel extends HTMLElement {
     else
       list = this._tasks
         .map((t) => {
-          return this._checkRow(t, scheduleLabel(t.recurrence));
+          return this._checkRow(t, `${scheduleLabel(t.recurrence)} · ${this._whoLabel(t)}`);
         })
         .join("");
     return `<div class="card">${form}</div><h2>Tasks</h2><div class="card">${list}</div>`;
@@ -476,8 +531,12 @@ function timeLabel(iso) {
   return new Date(iso).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
 }
 
+function cap(s) {
+  return s ? s[0].toUpperCase() + s.slice(1) : s;
+}
+
 function newForm() {
-  return { name: "", type: "standard", every: "1", unit: "weeks", anchor: todayIso(), deadline: "" };
+  return { name: "", type: "standard", every: "1", unit: "weeks", anchor: todayIso(), deadline: "", who: null };
 }
 
 function everyText(rec) {

@@ -25,6 +25,7 @@ def async_register(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_task_create)
     websocket_api.async_register_command(hass, ws_task_complete)
     websocket_api.async_register_command(hass, ws_home)
+    websocket_api.async_register_command(hass, ws_people)
 
 
 @websocket_api.websocket_command({vol.Required("type"): "homekeep/rooms/list"})
@@ -70,6 +71,7 @@ def ws_tasks_list(
         vol.Required("area_id"): str,
         vol.Optional("recurrence"): vol.Any(dict, None),
         vol.Optional("deadline"): vol.Any(str, None),
+        vol.Optional("assign"): vol.Any(dict, None),
     }
 )
 @websocket_api.async_response
@@ -82,6 +84,8 @@ async def ws_task_create(
             area_id=msg["area_id"],
             recurrence=msg.get("recurrence"),
             deadline=msg.get("deadline"),
+            assign=msg.get("assign"),
+            creator=_data(hass).person_for_user(_user_id(connection)),
         )
     except ValueError as err:
         connection.send_error(msg["id"], websocket_api.ERR_INVALID_FORMAT, str(err))
@@ -89,21 +93,28 @@ async def ws_task_create(
     connection.send_result(msg["id"], {"task": task})
 
 
-def _person_for_user(hass: HomeAssistant, user_id: str | None) -> str | None:
-    """The person entity linked to a Home Assistant user, if any."""
-    if user_id is None:
-        return None
-    for state in hass.states.async_all("person"):
-        if state.attributes.get("user_id") == user_id:
-            return state.entity_id
-    return None
+def _user_id(connection: websocket_api.ActiveConnection) -> str | None:
+    return connection.user.id if connection.user else None
 
 
 def _area_names(hass: HomeAssistant) -> dict[str, str]:
     return {a.id: a.name for a in ar.async_get(hass).async_list_areas()}
 
 
-@websocket_api.websocket_command({vol.Required("type"): "homekeep/home"})
+@websocket_api.websocket_command({vol.Required("type"): "homekeep/people"})
+@callback
+def ws_people(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    data = _data(hass)
+    connection.send_result(
+        msg["id"], {"people": data.people(), "me": data.person_for_user(_user_id(connection))}
+    )
+
+
+@websocket_api.websocket_command(
+    {vol.Required("type"): "homekeep/home", vol.Optional("everyone", default=False): bool}
+)
 @websocket_api.async_response
 async def ws_home(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
@@ -111,12 +122,16 @@ async def ws_home(
     """Everything the Home page needs: due checklist and today's completions."""
     data = _data(hass)
     names = _area_names(hass)
-    due = [{**t, "area_name": names.get(t["area_id"])} for t in data.due_tasks()]
+    me = data.person_for_user(_user_id(connection))
+    # Without a linked person we can't tell whose tasks are whose, so show all.
+    only = None if msg["everyone"] or me is None else me
+    due = [{**t, "area_name": names.get(t["area_id"])} for t in data.due_tasks(only)]
     done = [
         {**r, "area_name": names.get(r["area_id"])} for r in await data.async_completed_today()
     ]
     connection.send_result(
-        msg["id"], {"today": data.today(), "due": due, "completed_today": done}
+        msg["id"],
+        {"today": data.today(), "me": me, "due": due, "completed_today": done},
     )
 
 
@@ -127,10 +142,11 @@ async def ws_home(
 async def ws_task_complete(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
 ) -> None:
-    user_id = connection.user.id if connection.user else None
+    data = _data(hass)
+    user_id = _user_id(connection)
     try:
-        record = await _data(hass).async_complete_task(
-            msg["task_id"], user_id=user_id, person=_person_for_user(hass, user_id)
+        record = await data.async_complete_task(
+            msg["task_id"], user_id=user_id, person=data.person_for_user(user_id)
         )
     except ValueError as err:
         connection.send_error(msg["id"], websocket_api.ERR_NOT_FOUND, str(err))

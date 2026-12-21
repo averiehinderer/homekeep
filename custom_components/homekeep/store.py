@@ -97,13 +97,69 @@ class HomekeepData:
         """Today's date in Home Assistant's time zone."""
         return dt_util.now().date().isoformat()
 
-    def due_tasks(self) -> list[dict[str, Any]]:
-        """Open tasks due today or earlier, plus one-offs with no deadline."""
+    # People
+
+    def people(self) -> list[dict[str, Any]]:
+        """Home Assistant persons, in rotation order (by name)."""
+        people = [
+            {
+                "entity_id": st.entity_id,
+                "name": st.attributes.get("friendly_name") or st.entity_id,
+                "user_id": st.attributes.get("user_id"),
+            }
+            for st in self.hass.states.async_all("person")
+        ]
+        return sorted(people, key=lambda p: (p["name"].casefold(), p["entity_id"]))
+
+    def person_for_user(self, user_id: str | None) -> str | None:
+        if user_id is None:
+            return None
+        for p in self.people():
+            if p["user_id"] == user_id:
+                return p["entity_id"]
+        return None
+
+    def _next_in_rotation(self, current: str | None) -> str | None:
+        order = [p["entity_id"] for p in self.people()]
+        if not order:
+            return None
+        if current not in order:
+            return order[0]
+        return order[(order.index(current) + 1) % len(order)]
+
+    def _resolve_assign(
+        self, assign: dict[str, Any] | None, creator: str | None
+    ) -> tuple[dict[str, Any], str | None]:
+        """Validate an assignment; return (assign, current assignee)."""
+        assign = assign or {"mode": "anyone"}
+        mode = assign.get("mode")
+        if mode == "anyone":
+            return {"mode": "anyone"}, None
+        known = [p["entity_id"] for p in self.people()]
+        if mode == "person":
+            person = assign.get("person")
+            if person not in known:
+                raise ValueError(f"Unknown person: {person}")
+            return {"mode": "person", "person": person}, person
+        if mode == "rotate":
+            if not known:
+                raise ValueError("Rotation needs at least one person in Home Assistant")
+            start = assign.get("person") or creator
+            return {"mode": "rotate"}, start if start in known else known[0]
+        raise ValueError(f"Unknown assignment: {mode}")
+
+    def due_tasks(self, person: str | None = None) -> list[dict[str, Any]]:
+        """Open tasks due today or earlier, plus one-offs with no deadline.
+
+        With `person`, only that person's tasks and unassigned ones.
+        """
         today = self.today()
         due = [
             t
             for t in self.tasks.values()
-            if t["completed_at"] is None and (t["due"] is None or t["due"] <= today)
+            if t["completed_at"] is None
+            and (t["due"] is None or t["due"] <= today)
+            and (person is None or t["assignee"] in (None, person))
         ]
         return sorted(due, key=lambda t: (t["due"] or today, t["name"].casefold()))
 
@@ -136,6 +192,9 @@ class HomekeepData:
         task["due"] = next_due.isoformat() if next_due else None
         if rec.type == "once":
             task["completed_at"] = record["completed_at"]
+        elif task["assign"]["mode"] == "rotate":
+            # Pass it on to whoever is next after the person who did it.
+            task["assignee"] = self._next_in_rotation(person or task["assignee"])
         await self.history.async_add(record)
         await self.async_save()
         return record
@@ -150,6 +209,8 @@ class HomekeepData:
         area_id: str,
         recurrence: dict[str, Any] | None = None,
         deadline: str | None = None,
+        assign: dict[str, Any] | None = None,
+        creator: str | None = None,
     ) -> dict[str, Any]:
         """Add a task.
 
@@ -171,6 +232,7 @@ class HomekeepData:
                 raise ValueError("Only one-off tasks take a deadline")
             deadline_date = parse_date(deadline, "deadline")
 
+        assign, assignee = self._resolve_assign(assign, creator)
         due = first_due(rec, dt_util.now().date(), deadline_date)
         task = {
             "id": ulid_now(),
@@ -178,7 +240,8 @@ class HomekeepData:
             "area_id": area_id,
             "recurrence": rec.as_dict(),
             "due": due.isoformat() if due else None,
-            "assignee": None,  # person entity id; Task 6
+            "assign": assign,  # {"mode": "anyone" | "person" | "rotate", ...}
+            "assignee": assignee,  # whose turn it is now (person entity id), or None
             "created_at": dt_util.utcnow().isoformat(),
             "last_completed": None,
             "completed_at": None,  # set when a one-off is finished
@@ -193,4 +256,5 @@ def _upgrade_task(task: dict[str, Any]) -> dict[str, Any]:
     if task.get("recurrence") is None:
         task["recurrence"] = {"type": "once"}
     task.setdefault("last_completed", None)
+    task.setdefault("assign", {"mode": "anyone"})
     return task
