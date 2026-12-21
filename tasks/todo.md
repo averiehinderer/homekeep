@@ -19,7 +19,7 @@
 - [x] **Task 10: History view and logbook.** `homekeep/history` pages newest-first across yearly files (overall or per room). History button on Home and in each room. Logbook line per check-off.
 
 ## Phase 5: Polish
-- [ ] **Task 11: Edit, delete, undo.** Undo removes the history record and updates counts; logbook shows "marked not done".
+- [x] **Task 11: Edit, delete, undo.** Tap a task in its room to edit name, room, type/schedule, next due, who. Delete keeps history. Undo on Completed today restores due date, turn and last-done; only the latest check-off of a task can be undone; logbook says "marked not done".
 - [ ] **Task 12: Day rollover and deleted HA areas.**
 - [ ] **Task 13: Mobile layout pass.**
 - [ ] **Task 14: HACS packaging.** `hacs.json`, README, release.

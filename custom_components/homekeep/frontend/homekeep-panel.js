@@ -75,6 +75,20 @@ const STYLE = `
   .more { display: flex; justify-content: center; margin: 8px 0 24px; }
   .more button { font: inherit; font-weight: 500; min-height: 40px; padding: 0 20px; border-radius: 8px; cursor: pointer;
                  border: 1px solid var(--divider-color); background: var(--card-background-color); color: var(--primary-color); }
+  .row .box { display: flex; align-items: center; cursor: pointer; padding: 4px; margin: -4px; }
+  .edit-btn { flex: 1; text-align: left; background: none; border: none; padding: 0; font: inherit;
+              color: inherit; cursor: pointer; }
+  .undo { font: inherit; font-size: 13px; font-weight: 500; background: none; border: none; cursor: pointer;
+          color: var(--primary-color); padding: 4px 8px; margin-right: -8px; }
+  form.edit .lbl.fixed { width: 80px; flex: none; }
+  form.edit label.line input, form.edit label.line select { flex: 1 1 200px; }
+  .actions-line { margin-top: 8px; }
+  .actions-line .spacer { flex: 1; }
+  form.add button.ghost { font: inherit; font-weight: 500; min-height: 44px; padding: 0 16px; border: none; border-radius: 8px;
+                          background: none; color: var(--primary-color); cursor: pointer; }
+  form.add button.danger { font: inherit; font-weight: 500; min-height: 44px; padding: 0 16px; border-radius: 8px; cursor: pointer;
+                           background: none; color: var(--error-color); border: 1px solid var(--error-color); }
+  .dialog button.danger-fill { background: var(--error-color); }
   .h2row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
   .seg.small button { min-height: 30px; font-size: 13px; padding: 0 10px; }
   .row.check { cursor: pointer; }
@@ -169,7 +183,7 @@ class HomekeepPanel extends HTMLElement {
 
   async _refresh() {
     if (!this._hass) return;
-    if (this._view === "room") await this._loadTasks();
+    if (this._view === "room" || this._view === "edit") await this._loadTasks();
     if (this._view === "history") await this._loadHistory(false);
     await this._load();
   }
@@ -237,8 +251,9 @@ class HomekeepPanel extends HTMLElement {
       this.shadowRoot.addEventListener("submit", (e) => this._onSubmit(e));
       this.shadowRoot.addEventListener("input", (e) => this._onInput(e));
       this.shadowRoot.addEventListener("keydown", (e) => {
-        if (e.key === "Escape" && this._confirmId) {
+        if (e.key === "Escape" && (this._confirmId || this._confirmDelete)) {
           this._confirmId = null;
+          this._confirmDelete = false;
           this._render();
         }
       });
@@ -368,6 +383,10 @@ class HomekeepPanel extends HTMLElement {
     e.preventDefault();
     const form = e.target;
     if (!form.matches("form.add") || this._saving) return;
+    if (this._view === "edit") {
+      this._saveEdit();
+      return;
+    }
     const name = this._form.name.trim();
     if (!name) return;
     this._saving = true;
@@ -410,6 +429,18 @@ class HomekeepPanel extends HTMLElement {
       this._history = null;
       this._render();
       this._loadTasks();
+    } else if (action === "back" && this._view === "edit") {
+      this._closeEdit();
+    } else if (action === "edit") {
+      this._openEdit(btn.dataset.task);
+    } else if (action === "delete") {
+      this._confirmDelete = true;
+      this._render();
+    } else if (action === "delete-yes") {
+      this._deleteTask();
+    } else if (action === "undo") {
+      btn.disabled = true;
+      this._undo(btn.dataset.record, btn.dataset.date);
     } else if (action === "history") {
       this._openHistory(btn.dataset.area);
     } else if (action === "more-history") {
@@ -430,6 +461,7 @@ class HomekeepPanel extends HTMLElement {
       this._complete(id);
     } else if (action === "confirm-no") {
       this._confirmId = null;
+      this._confirmDelete = false;
       this._render();
     } else if (action === "everyone") {
       this._everyone = btn.dataset.value === "1";
@@ -490,6 +522,12 @@ class HomekeepPanel extends HTMLElement {
   }
 
   _header() {
+    if (this._view === "edit") {
+      return `<header>
+        <button data-action="back" aria-label="Back">${svg(ICON_BACK)}</button>
+        <h1>Edit task</h1>
+      </header>`;
+    }
     if (this._view === "history") {
       const room = this._historyArea && this._rooms?.find((r) => r.area_id === this._historyArea);
       return `<header>
@@ -526,9 +564,18 @@ class HomekeepPanel extends HTMLElement {
     return `<ha-icon icon="${esc(room.icon || "mdi:texture-box")}"></ha-icon>`;
   }
 
-  _checkRow(t, sub) {
+  _checkRow(t, sub, editable = false) {
     const d = dueLabel(t.due);
     const busy = this._completing.has(t.id);
+    if (editable) {
+      return `<div class="row ${busy ? "busy" : ""}">
+        <label class="box"><input type="checkbox" data-complete="${esc(t.id)}" ${busy ? "checked disabled" : ""}
+               aria-label="Mark ${esc(t.name)} done"></label>
+        <button class="name edit-btn" data-action="edit" data-task="${esc(t.id)}" aria-label="Edit ${esc(t.name)}">
+          ${esc(t.name)}<div class="sub">${esc(sub)}</div></button>
+        <span class="due ${d.cls}">${esc(d.text)}</span>
+      </div>`;
+    }
     return `<label class="row check ${busy ? "busy" : ""}">
       <input type="checkbox" data-complete="${esc(t.id)}" ${busy ? "checked disabled" : ""}
              aria-label="Mark ${esc(t.name)} done">
@@ -575,6 +622,8 @@ class HomekeepPanel extends HTMLElement {
           <input type="checkbox" checked disabled aria-label="Done">
           <div class="name"><span class="t">${esc(r.task_name)}</span><div class="sub">${esc(r.area_name || "")}</div></div>
           <span class="due">${esc(timeLabel(r.completed_at))}</span>
+          <button class="undo" data-action="undo" data-record="${esc(r.id)}" data-date="${esc(r.date)}"
+                  aria-label="Undo ${esc(r.task_name)}">Undo</button>
         </div>`
       )
       .join("");
@@ -603,9 +652,8 @@ class HomekeepPanel extends HTMLElement {
       <h2>Rooms</h2>${roomGrid}`;
   }
 
-  _room() {
-    const f = this._form;
-    const dis = this._saving ? "disabled" : "";
+  // Fields shared by the add form (in a room) and the edit page.
+  _taskFields(f, dis, edit) {
     const typeBtn = (type, label) =>
       `<button type="button" role="radio" aria-checked="${f.type === type}" data-action="type" data-type="${type}"
                class="${f.type === type ? "on" : ""}" ${dis}>${label}</button>`;
@@ -626,20 +674,42 @@ class HomekeepPanel extends HTMLElement {
         <input type="date" data-field="deadline" value="${esc(f.deadline)}" aria-label="Deadline (optional)" ${dis}>
         <span class="lbl hint-inline">optional</span>`;
     }
-    const form = `<form class="add" autocomplete="off">
-        <div class="line">
+    const blocked = dis || (f.who === "rotate" && !this._rotationMembers().length) ? "disabled" : "";
+    const nameLine = edit
+      ? `<label class="line"><span class="lbl fixed">Name</span>
+          <input type="text" data-field="name" value="${esc(f.name)}" maxlength="100" aria-label="Task name" required ${dis}></label>
+         <label class="line"><span class="lbl fixed">Room</span>
+          <select data-field="area" aria-label="Room" ${dis}>
+            ${(this._rooms || []).map((r) => `<option value="${esc(r.area_id)}" ${f.area === r.area_id ? "selected" : ""}>${esc(r.name)}</option>`).join("")}
+          </select></label>`
+      : `<div class="line">
           <input type="text" data-field="name" value="${esc(f.name)}" placeholder="Add a task, like “Wipe counters”"
                  maxlength="100" aria-label="Task name" required ${dis}>
-          <button type="submit" class="primary" ${dis || (f.who === "rotate" && !this._rotationMembers().length) ? "disabled" : ""}>Add</button>
-        </div>
+          <button type="submit" class="primary" ${blocked}>Add</button>
+        </div>`;
+    const dueLine =
+      edit && f.type !== "once"
+        ? `<label class="line"><span class="lbl fixed">Next due</span>
+            <input type="date" data-field="due" value="${esc(f.due)}" aria-label="Next due date" ${dis}></label>`
+        : "";
+    const buttons = edit
+      ? `<div class="line actions-line">
+          <button type="button" class="danger" data-action="delete" ${dis}>Delete</button>
+          <span class="spacer"></span>
+          <button type="button" class="ghost" data-action="back" ${dis}>Cancel</button>
+          <button type="submit" class="primary" ${blocked}>Save</button>
+        </div>`
+      : "";
+    return `${nameLine}
         <div class="line">
           <div class="seg" role="radiogroup" aria-label="Task type">
             ${typeBtn("standard", "Repeats")}${typeBtn("fixed", "Fixed schedule")}${typeBtn("once", "One-off")}
           </div>
         </div>
         <div class="line options">${options}</div>
+        ${dueLine}
         <div class="line">
-          <span class="lbl">Who</span>
+          <span class="lbl ${edit ? "fixed" : ""}">Who</span>
           <select data-field="who" aria-label="Who does it" ${dis}>
             <option value="anyone" ${f.who === "anyone" ? "selected" : ""}>Anyone</option>
             ${this._people.length > 1 ? `<option value="rotate" ${f.who === "rotate" ? "selected" : ""}>Take turns</option>` : ""}
@@ -649,17 +719,107 @@ class HomekeepPanel extends HTMLElement {
           </select>
         </div>
         ${f.who === "rotate" ? this._rotationPicker(dis) : ""}
-      </form>`;
+        ${buttons}`;
+  }
+
+  _room() {
+    const dis = this._saving ? "disabled" : "";
+    const form = `<form class="add" autocomplete="off">${this._taskFields(this._form, dis, false)}</form>`;
     let list;
     if (!this._tasks) list = `<div class="empty">Loading…</div>`;
     else if (!this._tasks.length) list = `<div class="empty">No tasks in this room yet.</div>`;
     else
       list = this._tasks
-        .map((t) => {
-          return this._checkRow(t, `${scheduleLabel(t.recurrence)} · ${this._whoLabel(t)}`);
-        })
+        .map((t) => this._checkRow(t, `${scheduleLabel(t.recurrence)} · ${this._whoLabel(t)}`, true))
         .join("");
-    return `<div class="card">${form}</div><h2>Tasks</h2><div class="card">${list}</div>`;
+    return `<div class="card">${form}</div><h2>Tasks · tap one to edit</h2><div class="card">${list}</div>`;
+  }
+
+  _editView() {
+    const dis = this._saving ? "disabled" : "";
+    return `<div class="card"><form class="add edit" autocomplete="off">${this._taskFields(this._form, dis, true)}</form></div>`;
+  }
+
+  _openEdit(taskId) {
+    const t = this._tasks?.find((x) => x.id === taskId);
+    if (!t) return;
+    const rec = t.recurrence || { type: "once" };
+    const mode = t.assign?.mode || "anyone";
+    this._addForm = this._form;
+    this._form = {
+      name: t.name,
+      area: t.area_id,
+      type: rec.type,
+      every: String(rec.every || 1),
+      unit: rec.unit || "weeks",
+      anchor: rec.anchor || t.due || todayIso(),
+      deadline: rec.type === "once" ? t.due || "" : "",
+      due: rec.type === "once" ? "" : t.due || "",
+      who: mode === "person" ? t.assign.person : mode,
+      rotation: mode === "rotate" ? t.assign.people || null : null,
+    };
+    this._editId = taskId;
+    this._view = "edit";
+    this._render();
+  }
+
+  _closeEdit() {
+    this._view = "room";
+    this._editId = null;
+    this._form = this._addForm || newForm();
+    this._render();
+    this._loadTasks();
+  }
+
+  async _saveEdit() {
+    const f = this._form;
+    if (!f.name.trim()) return;
+    this._saving = true;
+    this._render();
+    try {
+      await this._hass.callWS({
+        type: "homekeep/task/update",
+        task_id: this._editId,
+        name: f.name,
+        area_id: f.area,
+        recurrence: this._recurrencePayload(),
+        deadline: f.type === "once" && f.deadline ? f.deadline : null,
+        due: f.type !== "once" && f.due ? f.due : null,
+        assign: this._assignPayload(),
+      });
+      this._error = null;
+      this._saving = false;
+      this._closeEdit();
+    } catch (err) {
+      this._error = err.message || String(err);
+      this._saving = false;
+      this._render();
+    }
+  }
+
+  async _deleteTask() {
+    const id = this._editId;
+    this._confirmDelete = false;
+    this._saving = true;
+    this._render();
+    try {
+      await this._hass.callWS({ type: "homekeep/task/delete", task_id: id });
+      this._error = null;
+    } catch (err) {
+      this._error = err.message || String(err);
+    }
+    this._saving = false;
+    this._closeEdit();
+  }
+
+  async _undo(recordId, date) {
+    try {
+      await this._hass.callWS({ type: "homekeep/task/undo", record_id: recordId, date });
+      this._error = null;
+    } catch (err) {
+      this._error = err.message || String(err);
+    }
+    await this._refresh();
   }
 
   _historyView() {
@@ -694,6 +854,17 @@ class HomekeepPanel extends HTMLElement {
   }
 
   _dialog() {
+    if (this._confirmDelete) {
+      return `<div class="scrim" data-action="confirm-no"></div>
+        <div class="dialog" role="alertdialog" aria-modal="true" aria-labelledby="dlg-title">
+          <h3 id="dlg-title">Delete “${esc(this._form.name)}”?</h3>
+          <p>It won't come due again. Its past check-offs stay in History.</p>
+          <div class="actions">
+            <button data-action="confirm-no">Cancel</button>
+            <button class="primary danger-fill" data-action="delete-yes">Delete</button>
+          </div>
+        </div>`;
+    }
     if (!this._confirmId) return "";
     const t = this._tasks?.find((x) => x.id === this._confirmId);
     if (!t) return "";
@@ -749,6 +920,8 @@ class HomekeepPanel extends HTMLElement {
           ? this._room()
           : this._view === "history"
             ? this._historyView()
+            : this._view === "edit"
+              ? this._editView()
             : this._home();
     const error = this._error ? `<div class="error">${esc(this._error)}</div>` : "";
     this.shadowRoot.innerHTML = `<style>${STYLE}</style>${this._header()}<main>${error}${body}</main>${this._dialog()}`;

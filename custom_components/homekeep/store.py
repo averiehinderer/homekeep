@@ -6,6 +6,7 @@ so saving tasks never rewrites history.
 
 from __future__ import annotations
 
+from datetime import date
 from typing import Any
 
 from homeassistant.util import dt as dt_util
@@ -210,7 +211,10 @@ class HomekeepData:
             "area_name": self._area_name(task["area_id"]),
             "completed_at": dt_util.utcnow().isoformat(),
             "date": done_on.isoformat(),
+            # Enough to put the task back exactly as it was if this is undone.
             "was_due": task["due"],
+            "was_assignee": task["assignee"],
+            "was_last_completed": task["last_completed"],
         }
         # Update the task before any await, so a double tap can't complete it twice.
         task["last_completed"] = record["completed_at"]
@@ -228,17 +232,39 @@ class HomekeepData:
         self._log(record)
         return record
 
-    def _log(self, record: dict[str, Any]) -> None:
+    async def async_undo(self, record_id: str, day: str, *, person: str | None) -> None:
+        """Undo a check-off: drop it from history and restore the task.
+
+        Only a task's most recent check-off can be undone, since later ones
+        built on it.
+        """
+        record = await self.history.async_get(record_id, day)
+        if record is None:
+            raise ValueError("That check-off doesn't exist")
+        task = self.tasks.get(record["task_id"])
+        if task is not None:
+            if task["last_completed"] != record["completed_at"]:
+                raise ValueError("Only the most recent check-off of a task can be undone")
+            task["due"] = record["was_due"]
+            task["last_completed"] = record.get("was_last_completed")
+            if "was_assignee" in record:
+                task["assignee"] = record["was_assignee"]
+            task["completed_at"] = None
+        await self.history.async_remove(record_id, day)
+        await self.async_save()
+        self._log(record, f"marked not done by {self._name_of(person)}" if person else "marked not done")
+
+    def _log(self, record: dict[str, Any], what: str | None = None) -> None:
         """Logbook line, so check-offs also show on HA's Activity page."""
         if "logbook" not in self.hass.config.components:
             return
         from homeassistant.components import logbook  # noqa: PLC0415
 
-        where = f" ({record['area_name']})" if record["area_name"] else ""
-        who = f" by {record['person_name']}" if record["person_name"] else ""
-        logbook.async_log_entry(
-            self.hass, "Chores", f"{record['task_name']}{where} completed{who}", DOMAIN
-        )
+        where = f" ({record['area_name']})" if record.get("area_name") else ""
+        if what is None:
+            who = f" by {record['person_name']}" if record.get("person_name") else ""
+            what = f"completed{who}"
+        logbook.async_log_entry(self.hass, "Chores", f"{record['task_name']}{where} {what}", DOMAIN)
 
     async def async_completed_today(self) -> list[dict[str, Any]]:
         return await self.history.async_on_date(self.today())
@@ -259,19 +285,7 @@ class HomekeepData:
         "anchor": "YYYY-MM-DD" (fixed only)} or {"type": "once"}.
         Defaults to a one-off. `deadline` (YYYY-MM-DD) applies to one-offs only.
         """
-        name = name.strip()
-        if not name:
-            raise ValueError("Task name can't be empty")
-        if len(name) > MAX_NAME_LENGTH:
-            raise ValueError(f"Task name is longer than {MAX_NAME_LENGTH} characters")
-        if ar.async_get(self.hass).async_get_area(area_id) is None:
-            raise ValueError(f"Unknown area: {area_id}")
-        rec = Recurrence.from_dict(recurrence or {"type": "once"})
-        deadline_date = None
-        if deadline:
-            if rec.type != "once":
-                raise ValueError("Only one-off tasks take a deadline")
-            deadline_date = parse_date(deadline, "deadline")
+        name, rec, deadline_date = self._validate(name, area_id, recurrence, deadline)
 
         assign, assignee = self._resolve_assign(assign, creator)
         due = first_due(rec, dt_util.now().date(), deadline_date)
@@ -292,6 +306,72 @@ class HomekeepData:
         return task
 
 
+    def _validate(
+        self, name: str, area_id: str, recurrence: dict[str, Any] | None, deadline: str | None
+    ) -> tuple[str, Recurrence, date | None]:
+        name = name.strip()
+        if not name:
+            raise ValueError("Task name can't be empty")
+        if len(name) > MAX_NAME_LENGTH:
+            raise ValueError(f"Task name is longer than {MAX_NAME_LENGTH} characters")
+        if ar.async_get(self.hass).async_get_area(area_id) is None:
+            raise ValueError(f"Unknown area: {area_id}")
+        rec = Recurrence.from_dict(recurrence or {"type": "once"})
+        deadline_date = None
+        if deadline:
+            if rec.type != "once":
+                raise ValueError("Only one-off tasks take a deadline")
+            deadline_date = parse_date(deadline, "deadline")
+        return name, rec, deadline_date
+
+    async def async_update_task(
+        self,
+        task_id: str,
+        *,
+        name: str,
+        area_id: str,
+        recurrence: dict[str, Any] | None,
+        deadline: str | None = None,
+        due: str | None = None,
+        assign: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Replace a task's settings. `due` (YYYY-MM-DD) is the next due date
+        for repeating and fixed-schedule tasks; one-offs use `deadline`."""
+        task = self.tasks.get(task_id)
+        if task is None or task["completed_at"] is not None:
+            raise ValueError("That task doesn't exist or is already finished")
+        name, rec, deadline_date = self._validate(name, area_id, recurrence, deadline)
+
+        if rec.type == "once":
+            new_due = deadline_date
+        elif due:
+            new_due = parse_date(due, "due date")
+        else:
+            new_due = first_due(rec, dt_util.now().date())
+
+        current = task["assignee"]
+        assign, assignee = self._resolve_assign(assign, current)
+        if assign["mode"] == "rotate" and current in assign["people"]:
+            assignee = current  # keep whose turn it is
+
+        task.update(
+            name=name,
+            area_id=area_id,
+            recurrence=rec.as_dict(),
+            due=new_due.isoformat() if new_due else None,
+            assign=assign,
+            assignee=assignee,
+        )
+        await self.async_save()
+        return task
+
+    async def async_delete_task(self, task_id: str) -> None:
+        """Remove a task. Its past check-offs stay in History."""
+        if self.tasks.pop(task_id, None) is None:
+            raise ValueError("That task doesn't exist")
+        await self.async_save()
+
+
 def _upgrade_task(task: dict[str, Any]) -> dict[str, Any]:
     """Tasks saved before task types existed were one-offs with a deadline."""
     if task.get("recurrence") is None:
@@ -299,3 +379,4 @@ def _upgrade_task(task: dict[str, Any]) -> dict[str, Any]:
     task.setdefault("last_completed", None)
     task.setdefault("assign", {"mode": "anyone"})
     return task
+

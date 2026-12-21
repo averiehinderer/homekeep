@@ -49,6 +49,18 @@ class History:
             self._years.add(year)
         await self._stores[year].async_save({"records": records})
 
+    async def async_get(self, record_id: str, day: str) -> dict[str, Any] | None:
+        for r in await self._year(int(day[:4])):
+            if r["id"] == record_id:
+                return r
+        return None
+
+    async def async_remove(self, record_id: str, day: str) -> None:
+        year = int(day[:4])
+        records = await self._year(year)
+        records[:] = [r for r in records if r["id"] != record_id]
+        await self._stores[year].async_save({"records": records})
+
     async def async_on_date(self, day: str) -> list[dict[str, Any]]:
         """Records for one local date, newest first."""
         records = await self._year(int(day[:4]))

@@ -29,6 +29,9 @@ def async_register(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_people)
     websocket_api.async_register_command(hass, ws_subscribe)
     websocket_api.async_register_command(hass, ws_history)
+    websocket_api.async_register_command(hass, ws_task_update)
+    websocket_api.async_register_command(hass, ws_task_delete)
+    websocket_api.async_register_command(hass, ws_task_undo)
 
 
 @websocket_api.websocket_command({vol.Required("type"): "homekeep/rooms/list"})
@@ -196,3 +199,72 @@ async def ws_history(
     names = _area_names(hass)
     records = [{**r, "area_name": names.get(r["area_id"], r.get("area_name"))} for r in records]
     connection.send_result(msg["id"], {"records": records, "more": more})
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "homekeep/task/update",
+        vol.Required("task_id"): str,
+        vol.Required("name"): str,
+        vol.Required("area_id"): str,
+        vol.Required("recurrence"): vol.Any(dict, None),
+        vol.Optional("deadline"): vol.Any(str, None),
+        vol.Optional("due"): vol.Any(str, None),
+        vol.Optional("assign"): vol.Any(dict, None),
+    }
+)
+@websocket_api.async_response
+async def ws_task_update(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    try:
+        task = await _data(hass).async_update_task(
+            msg["task_id"],
+            name=msg["name"],
+            area_id=msg["area_id"],
+            recurrence=msg["recurrence"],
+            deadline=msg.get("deadline"),
+            due=msg.get("due"),
+            assign=msg.get("assign"),
+        )
+    except ValueError as err:
+        connection.send_error(msg["id"], websocket_api.ERR_INVALID_FORMAT, str(err))
+        return
+    connection.send_result(msg["id"], {"task": task})
+
+
+@websocket_api.websocket_command(
+    {vol.Required("type"): "homekeep/task/delete", vol.Required("task_id"): str}
+)
+@websocket_api.async_response
+async def ws_task_delete(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    try:
+        await _data(hass).async_delete_task(msg["task_id"])
+    except ValueError as err:
+        connection.send_error(msg["id"], websocket_api.ERR_NOT_FOUND, str(err))
+        return
+    connection.send_result(msg["id"])
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "homekeep/task/undo",
+        vol.Required("record_id"): str,
+        vol.Required("date"): str,
+    }
+)
+@websocket_api.async_response
+async def ws_task_undo(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    data = _data(hass)
+    try:
+        await data.async_undo(
+            msg["record_id"], msg["date"], person=data.person_for_user(_user_id(connection))
+        )
+    except ValueError as err:
+        connection.send_error(msg["id"], websocket_api.ERR_NOT_FOUND, str(err))
+        return
+    connection.send_result(msg["id"])
