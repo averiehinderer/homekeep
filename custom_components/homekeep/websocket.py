@@ -38,6 +38,8 @@ def async_register(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_task_undo)
     websocket_api.async_register_command(hass, ws_import_preview)
     websocket_api.async_register_command(hass, ws_import_run)
+    websocket_api.async_register_command(hass, ws_export_tasks)
+    websocket_api.async_register_command(hass, ws_export_history)
 
 
 @websocket_api.websocket_command({vol.Required("type"): "homekeep/rooms/list"})
@@ -358,3 +360,55 @@ async def ws_import_run(
         connection.send_error(msg["id"], websocket_api.ERR_INVALID_FORMAT, str(err))
         return
     connection.send_result(msg["id"], summary)
+
+
+# Export (anyone signed in)
+
+
+@websocket_api.websocket_command({vol.Required("type"): "homekeep/export/tasks"})
+@callback
+def ws_export_tasks(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    data = _data(hass)
+    areas = {a.id: a.name for a in ar.async_get(hass).async_list_areas()}
+    people = {p["entity_id"]: p["name"] for p in data.people()}
+    connection.send_result(
+        msg["id"],
+        {
+            "filename": f"chores-{data.today()}.csv",
+            "csv": importer.export_tasks(list(data.tasks.values()), areas, people),
+        },
+    )
+
+
+@websocket_api.websocket_command(
+    {vol.Required("type"): "homekeep/export/history", vol.Optional("area_id"): str}
+)
+@websocket_api.async_response
+async def ws_export_history(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    data = _data(hass)
+    area_id = msg.get("area_id")
+    records, _ = await data.history.async_page(limit=10**9, area_id=area_id)
+    # Records saved before names were stored: fill in today's names.
+    areas = {a.id: a.name for a in ar.async_get(hass).async_list_areas()}
+    people = {p["entity_id"]: p["name"] for p in data.people()}
+    records = [
+        r | {
+            "area_name": r.get("area_name") or areas.get(r.get("area_id"), ""),
+            "person_name": r.get("person_name")
+            or people.get(r.get("person") or data.person_for_user(r.get("user_id")) or "", ""),
+        }
+        for r in records
+    ]
+    text = importer.export_history(
+        records, lambda iso: dt_util.as_local(dt_util.parse_datetime(iso))
+    )
+    suffix = ""
+    if area_id and (area := ar.async_get(hass).async_get_area(area_id)):
+        suffix = "-" + "".join(ch if ch.isalnum() else "-" for ch in area.name.lower()).strip("-")
+    connection.send_result(
+        msg["id"], {"filename": f"chore-history{suffix}-{data.today()}.csv", "csv": text}
+    )

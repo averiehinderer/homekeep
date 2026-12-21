@@ -31,12 +31,12 @@
 
 ### Checkpoint: Import
 - [x] Full suite passes; CI green.
-- [ ] Averie imports the real Tody file on her Home Assistant: 117 active + 9 paused chores in the right rooms, turns and due dates match Tody.
-- [ ] Re-importing the same file adds nothing.
+- [x] Averie imports the real Tody file on her Home Assistant: 117 active + 9 paused chores in the right rooms, turns and due dates match Tody.
+- [x] Re-importing the same file adds nothing.
 
 ## Phase 2: Export
 
-- [ ] **Task 4: Export chores as CSV**
+- [x] **Task 4: Export chores as CSV**
   - Description: Settings › Export chores downloads `chores-YYYY-MM-DD.csv` with the import columns, one row per open task (Fixed-schedule and One-off tasks included with extra `type`, `anchor`, `deadline` columns that import understands).
   - Acceptance:
     - [ ] Export → import into an empty install recreates the same tasks (round-trip test).
@@ -44,7 +44,7 @@
   - Verify: `pytest tests/test_export.py`; open the file in a spreadsheet.
   - Depends on: Task 2. Files: `importer.py` (or `exporter.py`), `websocket.py`, `frontend/homekeep-panel.js`, tests. Size: S–M.
 
-- [ ] **Task 5: Export history as CSV**
+- [x] **Task 5: Export history as CSV**
   - Description: History screen › Export downloads every check-off (date, time, chore, room, person), newest first, across all yearly files; room history exports just that room.
   - Acceptance:
     - [ ] Includes records from every yearly file; respects the room filter.

@@ -129,6 +129,7 @@ const ICON_HISTORY = "M13.5,8H12V13L16.28,15.54L17,14.33L13.5,12.25V8M13,3A9,9 0
 const ICON_MENU = "M3,6H21V8H3V6M3,11H21V13H3V11M3,16H21V18H3V16Z";
 
 const NO_ROOM = "_no_room";
+const ICON_DOWNLOAD = "M5,20H19V18H5M19,9H15V3H9V9H5L12,16L19,9Z";
 const ICON_CHEVRON = "M8.59,16.58L13.17,12L8.59,7.41L10,6L16,12L10,18L8.59,16.58Z";
 const ICON_PAUSE = "M14,19H18V5H14M6,19H10V5H6V19Z";
 const ICON_ALERT = "M13,14H11V10H13M13,18H11V16H13M1,21H23L12,2L1,21Z";
@@ -453,6 +454,10 @@ class HomekeepPanel extends HTMLElement {
       this._history = null;
       this._render();
       this._loadTasks();
+    } else if (action === "export-tasks") {
+      this._export({ type: "homekeep/export/tasks" });
+    } else if (action === "export-history") {
+      this._export({ type: "homekeep/export/history", ...(this._historyArea ? { area_id: this._historyArea } : {}) });
     } else if (action === "open-import") {
       this._view = "import";
       this._import = { rooms: {}, people: {} };
@@ -586,6 +591,8 @@ class HomekeepPanel extends HTMLElement {
       return `<header>
         <button data-action="back" aria-label="Back">${svg(ICON_BACK)}</button>
         <h1>${room ? `${esc(room.name)} history` : "History"}</h1>
+        <button data-action="export-history" aria-label="Download history as CSV" title="Download history as CSV"
+          ${this._exporting ? "disabled" : ""}>${svg(ICON_DOWNLOAD)}</button>
       </header>`;
     }
     if (this._view === "room") {
@@ -992,7 +999,11 @@ class HomekeepPanel extends HTMLElement {
     return `<h2>Rooms</h2>
       <p class="hint">Rooms come from your Home Assistant areas. Pick the ones that should appear on the Chores page.</p>
       <div class="card">${rows}</div>
-      ${this._importCard()}`;
+      ${this._importCard()}
+      <h2>Export</h2>
+      <div class="card"><button class="row link-row" data-action="export-tasks" ${this._exporting ? "disabled" : ""}>
+        <span class="name">Download chores as CSV<div class="sub">Opens in a spreadsheet, and can be imported again</div></span>
+        ${svg(ICON_DOWNLOAD)}</button></div>`;
   }
 
   _importCard() {
@@ -1072,6 +1083,30 @@ class HomekeepPanel extends HTMLElement {
         <button class="primary" data-action="import-run" ${im.busy || !pv.new ? "disabled" : ""}>
           ${im.busy ? "Working…" : pv.new ? `Import ${plural(pv.new, "chore")}` : "Nothing new to import"}</button>
       </div>`;
+  }
+
+  async _export(msg) {
+    if (this._exporting) return;
+    this._exporting = true;
+    this._render();
+    try {
+      const res = await this._hass.callWS(msg);
+      // Byte-order mark so Excel reads the file as UTF-8.
+      const blob = new Blob(["\ufeff", res.csv], { type: "text/csv;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = res.filename;
+      this.shadowRoot.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+      this._error = null;
+    } catch (err) {
+      this._error = err.message || String(err);
+    }
+    this._exporting = false;
+    this._render();
   }
 
   async _importPreview() {

@@ -11,7 +11,8 @@ Household chores for Home Assistant: rooms, repeating tasks, and a due list for 
   - **One-off**: with an optional deadline.
 - **Who**: anyone, a specific person, or **take turns** between chosen people.
 - **Home page**: your due checklist (yours plus unassigned; switch to Everyone) and today's completions, with Undo.
-- **Edit or delete** a task by tapping it in its room.
+- **Edit, pause or delete** a task by tapping it in its room. Paused tasks never come due.
+- **Import** a chore list from CSV or YAML, and **export** chores or history as CSV (see below).
 - **History** of every check-off, overall or per room, kept permanently in one storage file per year. Check-offs also show in the logbook.
 - **Live sync** between phones and browsers.
 - **Counters** for widgets: `sensor.chores_<person>_due`, `sensor.chores_<person>_done_today`, and household totals.
@@ -37,6 +38,35 @@ See [docs/android-widget.md](docs/android-widget.md).
 | `/homekeep` | Your due list |
 | `/homekeep?list=everyone` | The whole household's due list |
 | `/homekeep?room=<area_id>` | One room |
+
+## Import and export
+
+**Import** (admins only): gear › Import chores from a file. You'll see a preview first:
+each room in the file is matched to a Home Assistant area (or a new area, or skipped),
+and each name to a person. Chores already in a room with the same name are skipped,
+so importing the same file twice adds nothing.
+
+**Export** (anyone): gear › Download chores as CSV, or the download button on a History
+page (all check-offs, or just that room's). The chores file imports back unchanged.
+
+CSV columns (header row required, any order; only `room`, `chore` and how often are needed):
+
+| Column | Meaning |
+| --- | --- |
+| `room` | Room name, matched to an area |
+| `chore` (or `name`) | Chore name |
+| `type` | `standard` (repeats, the default), `fixed` (fixed schedule) or `once` (one-off) |
+| `every`, `unit` | How often: a number and `days`, `weeks` or `months` |
+| `frequency_days` | How often in days, used when `every`/`unit` are empty (7 → 1 week, 30 → 1 month) |
+| `assignee` | A person's name, `Anyone`, or `Rotate` to take turns |
+| `rotation` | Who takes turns, separated by `;` (empty: everyone) |
+| `currently_with` | Whose turn it is now |
+| `status` | `paused` imports the chore paused |
+| `next_due` | Next due date (`YYYY-MM-DD`); a one-off's deadline. Empty: due today |
+| `anchor` | Start date of a fixed schedule |
+
+YAML files use the same fields under `rooms: [{name, chores: [...]}]`.
+History exports have `date, time, chore, room, person`, newest first, in Home Assistant's time zone.
 
 ## Data
 

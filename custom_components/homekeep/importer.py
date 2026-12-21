@@ -19,11 +19,13 @@ from __future__ import annotations
 
 import csv
 import io
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 from typing import Any
 
 import yaml
+
+from .schedule import Recurrence, first_due
 
 ANYONE = {"", "anyone", "none", "unassigned"}
 ROTATE = {"rotate", "rotate (all)", "take turns", "rotation"}
@@ -38,6 +40,12 @@ class Chore:
     current: str | None  # whose turn, for rotating chores
     next_due: date | None
     paused: bool
+    # Written by export; optional when importing from elsewhere.
+    type: str = "standard"
+    every: int | None = None
+    unit: str | None = None
+    anchor: date | None = None
+    rotation: list[str] = field(default_factory=list)  # names; empty = everyone
 
 
 def _norm(s: Any) -> str:
@@ -63,6 +71,34 @@ def _parse_due(raw: Any, where: str) -> date | None:
         return date.fromisoformat(str(raw).strip())
     except ValueError as err:
         raise ValueError(f"{where}: next_due must be YYYY-MM-DD, got {raw!r}") from err
+
+
+def _recurrence(kind: Any, every: Any, unit: Any, days: Any, anchor: Any, where: str) -> dict[str, Any]:
+    """type/every/unit/anchor/frequency_days fields -> Chore keyword arguments."""
+    kind = _norm(kind).casefold() or "standard"
+    if kind not in ("standard", "fixed", "once"):
+        raise ValueError(f"{where}: type must be standard, fixed or once, got {kind!r}")
+    out: dict[str, Any] = {"type": kind, "every_days": 0}
+    if kind == "once":
+        return out
+    if _norm(every) and _norm(unit):
+        out["every"] = _parse_days(every, where)
+        out["unit"] = _norm(unit).casefold()
+        if out["unit"] not in ("days", "weeks", "months"):
+            raise ValueError(f"{where}: unit must be days, weeks or months, got {unit!r}")
+    else:
+        out["every_days"] = _parse_days(days, where)
+    if kind == "fixed":
+        out["anchor"] = _parse_due(anchor, where)
+        if out["anchor"] is None:
+            raise ValueError(f"{where}: fixed-schedule chores need an anchor date")
+    return out
+
+
+def _names(raw: Any) -> list[str]:
+    if isinstance(raw, list):
+        return [_norm(x) for x in raw if _norm(x)]
+    return [n for n in (_norm(x) for x in str(raw or "").split(";")) if n]
 
 
 def _who(raw: Any) -> str:
@@ -111,11 +147,16 @@ def _parse_csv(text: str) -> list[Chore]:
             Chore(
                 room=room,
                 name=name,
-                every_days=_parse_days(col(row, "frequency_days", "frequency_days_suggested", "frequency"), where),
                 assignee=_who(col(row, "assignee")),
                 current=_norm(col(row, "currently_with")) or None,
                 next_due=_parse_due(col(row, "next_due"), where),
                 paused=status == "paused" or _norm(col(row, "paused")).casefold() in {"true", "yes", "1"},
+                rotation=_names(col(row, "rotation")),
+                **_recurrence(
+                    col(row, "type"), col(row, "every"), col(row, "unit"),
+                    col(row, "frequency_days", "frequency_days_suggested", "frequency"),
+                    col(row, "anchor"), where,
+                ),
             )
         )
     return chores
@@ -138,11 +179,15 @@ def _parse_yaml(text: str) -> list[Chore]:
                 Chore(
                     room=room_name,
                     name=name,
-                    every_days=_parse_days(c.get("frequency_days", c.get("frequency")), where),
                     assignee=_who(c.get("assignee")),
                     current=_norm(c.get("currently_with")) or None,
                     next_due=_parse_due(c.get("next_due"), where),
                     paused=bool(c.get("paused")),
+                    rotation=_names(c.get("rotation")),
+                    **_recurrence(
+                        c.get("type"), c.get("every"), c.get("unit"),
+                        c.get("frequency_days", c.get("frequency")), c.get("anchor"), where,
+                    ),
                 )
             )
     return chores
@@ -189,8 +234,9 @@ def _people_names(chores: list[Chore]) -> list[str]:
     for c in chores:
         if c.assignee not in ("", "rotate"):
             names.setdefault(c.assignee)
-        if c.assignee == "rotate" and c.current:
-            names.setdefault(c.current)
+        if c.assignee == "rotate":
+            for n in [*c.rotation, *([c.current] if c.current else [])]:
+                names.setdefault(n)
     return list(names)
 
 
@@ -212,7 +258,8 @@ def matches(
     names = _people_names(chores)
     persons = [
         {"name": name,
-         "count": sum(1 for c in chores if name == c.assignee or (c.assignee == "rotate" and name == c.current)),
+         "count": sum(1 for c in chores if name == c.assignee
+                      or (c.assignee == "rotate" and name in (c.current, *c.rotation))),
          "match": suggest(name, people) or ""}
         for name in names
     ]
@@ -266,23 +313,113 @@ def plan(
             continue
         seen.add(key)
 
-        every, unit = interval(c.every_days)
+        if c.type == "once":
+            recurrence: dict[str, Any] = {"type": "once"}
+        else:
+            every, unit = (c.every, c.unit) if c.every else interval(c.every_days)
+            recurrence = {"type": c.type, "every": every, "unit": unit}
+            if c.anchor:
+                recurrence["anchor"] = c.anchor.isoformat()
+        members = [people_map[n] for n in c.rotation if people_map.get(n)]
         if c.assignee == "rotate" and known_people:
             current = people_map.get(c.current or "") or None
-            assign = {"mode": "rotate", "people": known_people, "person": current}
+            assign = {"mode": "rotate", "people": members or known_people, "person": current}
         elif c.assignee not in ("", "rotate") and people_map.get(c.assignee):
             assign = {"mode": "person", "person": people_map[c.assignee]}
         else:
             assign = {"mode": "anyone"}
-        due = c.next_due or (None if c.paused else today)
+        if c.next_due or c.type == "once":
+            due = c.next_due  # a one-off's deadline
+        elif c.paused:
+            due = None
+        elif c.type == "fixed":
+            due = first_due(Recurrence.from_dict(recurrence), today)
+        else:
+            due = today
         tasks.append(
             {
                 "name": c.name,
                 "area_id": area,
-                "recurrence": {"type": "standard", "every": every, "unit": unit},
+                "recurrence": recurrence,
                 "due": due.isoformat() if due else None,
                 "assign": assign,
                 "paused": c.paused,
             }
         )
     return Plan(tasks=tasks, create_areas=list(create), duplicates=duplicates, skipped=skipped)
+
+
+# Export
+
+EXPORT_COLUMNS = [
+    "room", "chore", "type", "every", "unit", "frequency_days", "assignee", "rotation",
+    "currently_with", "status", "next_due", "anchor",
+]
+UNIT_DAYS = {"days": 1, "weeks": 7, "months": 30}
+
+
+def export_tasks(tasks: list[dict[str, Any]], areas: dict[str, str], people: dict[str, str]) -> str:
+    """Open tasks as CSV in the columns parse() reads back.
+
+    areas: area id -> name; people: person entity id -> name.
+    frequency_days is approximate, for other tools; every/unit are exact.
+    """
+    out = io.StringIO()
+    writer = csv.DictWriter(out, EXPORT_COLUMNS, lineterminator="\r\n")
+    writer.writeheader()
+    rows = []
+    for t in tasks:
+        if t["completed_at"] is not None:
+            continue
+        rec = t.get("recurrence") or {"type": "once"}
+        assign = t.get("assign") or {"mode": "anyone"}
+        mode = assign.get("mode")
+        if mode == "person":
+            who = people.get(assign.get("person"), "Anyone")
+        elif mode == "rotate":
+            who = "Rotate"
+        else:
+            who = "Anyone"
+        every = rec.get("every")
+        rows.append(
+            {
+                "room": areas.get(t["area_id"], "No room"),
+                "chore": t["name"],
+                "type": rec["type"],
+                "every": every or "",
+                "unit": rec.get("unit") or "",
+                "frequency_days": every * UNIT_DAYS[rec["unit"]] if every else "",
+                "assignee": who,
+                "rotation": "; ".join(people.get(p, p) for p in assign.get("people") or [])
+                if mode == "rotate" else "",
+                "currently_with": people.get(t.get("assignee"), "") if mode == "rotate" else "",
+                "status": "paused" if t.get("paused") else "active",
+                "next_due": t.get("due") or "",
+                "anchor": rec.get("anchor") or "",
+            }
+        )
+    rows.sort(key=lambda r: (r["room"].casefold(), r["chore"].casefold()))
+    writer.writerows(rows)
+    return out.getvalue()
+
+
+HISTORY_COLUMNS = ["date", "time", "chore", "room", "person"]
+
+
+def export_history(records: list[dict[str, Any]], to_local: Any) -> str:
+    """Check-offs as CSV, in the order given. to_local: UTC ISO string -> local datetime."""
+    out = io.StringIO()
+    writer = csv.DictWriter(out, HISTORY_COLUMNS, lineterminator="\r\n")
+    writer.writeheader()
+    for r in records:
+        when = to_local(r["completed_at"])
+        writer.writerow(
+            {
+                "date": r.get("date") or when.date().isoformat(),
+                "time": when.strftime("%H:%M"),
+                "chore": r.get("task_name") or "",
+                "room": r.get("area_name") or "",
+                "person": r.get("person_name") or "",
+            }
+        )
+    return out.getvalue()
