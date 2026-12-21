@@ -128,6 +128,7 @@ class HomekeepPanel extends HTMLElement {
       this._unsub = await this._hass.connection.subscribeMessage(() => this._refreshSoon(), {
         type: "homekeep/subscribe",
       });
+      console.info("homekeep: live updates on");
     } catch (err) {
       console.warn("homekeep: live updates unavailable", err);
     }
@@ -143,6 +144,15 @@ class HomekeepPanel extends HTMLElement {
     if (!this._hass) return;
     if (this._view === "room") await this._loadTasks();
     await this._load();
+  }
+
+  // Safety net in case a live update is ever missed: refresh once a minute
+  // while the page is on screen.
+  _startPolling() {
+    clearInterval(this._pollTimer);
+    this._pollTimer = setInterval(() => {
+      if (document.visibilityState === "visible" && !this._saving && !this._confirmId) this._refresh();
+    }, 60000);
   }
 
   _scheduleMidnight() {
@@ -162,6 +172,7 @@ class HomekeepPanel extends HTMLElement {
     }
     clearTimeout(this._midnightTimer);
     clearTimeout(this._refreshTimer);
+    clearInterval(this._pollTimer);
     document.removeEventListener("visibilitychange", this._onVisible);
   }
 
@@ -176,6 +187,7 @@ class HomekeepPanel extends HTMLElement {
     };
     document.addEventListener("visibilitychange", this._onVisible);
     this._scheduleMidnight();
+    this._startPolling();
     if (this._hass) {
       this._subscribe();
       this._refresh(); // catch up on anything missed while away
