@@ -5,7 +5,7 @@
 - [x] **Task 2: Configurable room list.** Read HA areas; settings screen picks which show. Accept: choices persist across restart; areas existing at first setup start enabled; HA areas added later appear unselected. Test: `pytest tests/test_rooms.py`.
 
 ## Phase 2: Core loop
-- [ ] **Task 3: Add a one-off task in a room.** Room view with add form; websocket `homekeep/task/create`.
+- [x] **Task 3: Add a one-off task in a room.** Room view with add form; websocket `homekeep/task/create`.
 - [ ] **Task 4: Home checklist.** Due list with checkboxes; checking moves to today's Completed list. Writes a permanent completion record to `homekeep.history_<year>` from day one.
 - [ ] **Task 5: Recurring tasks.** `schedule.py`, Tody-style interval from last completion; early completion restarts. Unit tests for month ends and DST.
 

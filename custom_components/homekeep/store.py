@@ -6,7 +6,11 @@ so saving tasks never rewrites history.
 
 from __future__ import annotations
 
+from datetime import date
 from typing import Any
+
+from homeassistant.util import dt as dt_util
+from homeassistant.util.ulid import ulid_now
 
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import area_registry as ar
@@ -16,6 +20,7 @@ from .const import DOMAIN
 
 STORAGE_KEY = f"{DOMAIN}.tasks"
 STORAGE_VERSION = 1
+MAX_NAME_LENGTH = 100
 
 
 class HomekeepData:
@@ -28,6 +33,7 @@ class HomekeepData:
         # Every area seen so far. Areas created later are not in this set,
         # so they start out hidden until someone turns them on.
         self.known_rooms: set[str] = set()
+        self.tasks: dict[str, dict[str, Any]] = {}
 
     async def async_load(self) -> None:
         data = await self._store.async_load()
@@ -40,12 +46,14 @@ class HomekeepData:
             return
         self.enabled_rooms = list(data.get("enabled_rooms", []))
         self.known_rooms = set(data.get("known_rooms", []))
+        self.tasks = {t["id"]: t for t in data.get("tasks", [])}
 
     async def async_save(self) -> None:
         await self._store.async_save(
             {
                 "enabled_rooms": self.enabled_rooms,
                 "known_rooms": sorted(self.known_rooms),
+                "tasks": list(self.tasks.values()),
             }
         )
 
@@ -71,3 +79,47 @@ class HomekeepData:
         self.enabled_rooms = sorted(set(area_ids))
         self.known_rooms |= existing
         await self.async_save()
+
+    # Tasks
+
+    def tasks_in_room(self, area_id: str) -> list[dict[str, Any]]:
+        """Open tasks in a room, soonest due first."""
+        tasks = [
+            t
+            for t in self.tasks.values()
+            if t["area_id"] == area_id and t["completed_at"] is None
+        ]
+        return sorted(tasks, key=lambda t: (t["due"] or "9999-12-31", t["name"].casefold()))
+
+    async def async_create_task(
+        self, *, name: str, area_id: str, due: str | None = None
+    ) -> dict[str, Any]:
+        """Add a one-off task. `due` is YYYY-MM-DD; defaults to today."""
+        name = name.strip()
+        if not name:
+            raise ValueError("Task name can't be empty")
+        if len(name) > MAX_NAME_LENGTH:
+            raise ValueError(f"Task name is longer than {MAX_NAME_LENGTH} characters")
+        if ar.async_get(self.hass).async_get_area(area_id) is None:
+            raise ValueError(f"Unknown area: {area_id}")
+        if due is None:
+            due = dt_util.now().date().isoformat()
+        else:
+            try:
+                due = date.fromisoformat(due).isoformat()
+            except ValueError as err:
+                raise ValueError(f"Invalid due date: {due}") from err
+
+        task = {
+            "id": ulid_now(),
+            "name": name,
+            "area_id": area_id,
+            "due": due,
+            "recurrence": None,  # one-off; recurring tasks arrive in Task 5
+            "assignee": None,  # person entity id; Task 6
+            "created_at": dt_util.utcnow().isoformat(),
+            "completed_at": None,
+        }
+        self.tasks[task["id"]] = task
+        await self.async_save()
+        return task

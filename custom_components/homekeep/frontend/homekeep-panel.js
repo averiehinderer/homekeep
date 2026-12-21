@@ -36,6 +36,17 @@ const STYLE = `
   .room ha-icon { --mdc-icon-size: 32px; color: var(--primary-color); }
   .room .name { font-size: 15px; line-height: 1.25; width: 100%; overflow: hidden;
                 display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+  form.add { display: flex; flex-wrap: wrap; gap: 8px; padding: 12px 16px; align-items: center; }
+  form.add input[type=text] { flex: 1 1 200px; }
+  form.add input { font: inherit; padding: 10px 12px; border-radius: 8px; min-height: 44px; box-sizing: border-box;
+                   border: 1px solid var(--divider-color); background: var(--card-background-color);
+                   color: var(--primary-text-color); }
+  form.add button { font: inherit; font-weight: 500; padding: 0 20px; min-height: 44px; border: none; border-radius: 8px;
+                    background: var(--primary-color); color: var(--text-primary-color); cursor: pointer; }
+  form.add button:disabled { opacity: 0.5; cursor: default; }
+  .due { font-size: 13px; color: var(--secondary-text-color); white-space: nowrap; }
+  .due.overdue { color: var(--error-color); }
+  .due.today { color: var(--primary-color); }
   .empty, .error { padding: 16px; color: var(--secondary-text-color); }
   .error { color: var(--error-color); }
   .hint { color: var(--secondary-text-color); font-size: 14px; margin: 0 4px 12px; }
@@ -51,8 +62,11 @@ const svg = (path) =>
 class HomekeepPanel extends HTMLElement {
   constructor() {
     super();
-    this._view = "home"; // "home" | "rooms-settings"
+    this._view = "home"; // "home" | "rooms-settings" | "room"
     this._rooms = null;
+    this._roomId = null;
+    this._tasks = null;
+    this._saving = false;
     this._error = null;
   }
 
@@ -72,6 +86,7 @@ class HomekeepPanel extends HTMLElement {
       this.attachShadow({ mode: "open" });
       this.shadowRoot.addEventListener("click", (e) => this._onClick(e));
       this.shadowRoot.addEventListener("change", (e) => this._onChange(e));
+      this.shadowRoot.addEventListener("submit", (e) => this._onSubmit(e));
     }
     this._render();
   }
@@ -100,6 +115,45 @@ class HomekeepPanel extends HTMLElement {
     this._render();
   }
 
+  async _openRoom(areaId) {
+    this._view = "room";
+    this._roomId = areaId;
+    this._tasks = null;
+    this._render();
+    await this._loadTasks();
+  }
+
+  async _loadTasks() {
+    try {
+      const res = await this._hass.callWS({ type: "homekeep/tasks/list", area_id: this._roomId });
+      this._tasks = res.tasks;
+      this._error = null;
+    } catch (err) {
+      this._error = err.message || String(err);
+    }
+    this._render();
+  }
+
+  async _onSubmit(e) {
+    e.preventDefault();
+    const form = e.target;
+    if (!form.matches("form.add") || this._saving) return;
+    const name = form.elements.name.value.trim();
+    if (!name) return;
+    const due = form.elements.due.value || null;
+    this._saving = true;
+    this._render();
+    try {
+      await this._hass.callWS({ type: "homekeep/task/create", name, area_id: this._roomId, due });
+      this._error = null;
+    } catch (err) {
+      this._error = err.message || String(err);
+    }
+    this._saving = false;
+    await this._loadTasks();
+    this.shadowRoot.querySelector("form.add input[name=name]")?.focus();
+  }
+
   _onClick(e) {
     const btn = e.target.closest("[data-action]");
     if (!btn) return;
@@ -111,7 +165,11 @@ class HomekeepPanel extends HTMLElement {
       this._render();
     } else if (action === "back") {
       this._view = "home";
+      this._roomId = null;
+      this._tasks = null;
       this._render();
+    } else if (action === "room") {
+      this._openRoom(btn.dataset.area);
     }
   }
 
@@ -127,6 +185,13 @@ class HomekeepPanel extends HTMLElement {
   }
 
   _header() {
+    if (this._view === "room") {
+      const room = this._rooms?.find((r) => r.area_id === this._roomId);
+      return `<header>
+        <button data-action="back" aria-label="Back">${svg(ICON_BACK)}</button>
+        <h1>${esc(room ? room.name : "Room")}</h1>
+      </header>`;
+    }
     if (this._view === "rooms-settings") {
       return `<header>
         <button data-action="back" aria-label="Back">${svg(ICON_BACK)}</button>
@@ -163,6 +228,26 @@ class HomekeepPanel extends HTMLElement {
     return `<h2>Rooms</h2><div class="rooms">${buttons}</div>`;
   }
 
+  _room() {
+    const form = `<form class="add" autocomplete="off">
+        <input type="text" name="name" placeholder="Add a task, like “Wipe counters”" maxlength="100"
+               aria-label="Task name" required ${this._saving ? "disabled" : ""}>
+        <input type="date" name="due" value="${todayIso()}" aria-label="Due date" ${this._saving ? "disabled" : ""}>
+        <button type="submit" ${this._saving ? "disabled" : ""}>Add</button>
+      </form>`;
+    let list;
+    if (!this._tasks) list = `<div class="empty">Loading…</div>`;
+    else if (!this._tasks.length) list = `<div class="empty">No tasks in this room yet.</div>`;
+    else
+      list = this._tasks
+        .map((t) => {
+          const d = dueLabel(t.due);
+          return `<div class="row"><span class="name">${esc(t.name)}</span><span class="due ${d.cls}">${esc(d.text)}</span></div>`;
+        })
+        .join("");
+    return `<div class="card">${form}</div><h2>Tasks</h2><div class="card">${list}</div>`;
+  }
+
   _settings() {
     if (!this._rooms) return `<div class="empty">Loading…</div>`;
     if (!this._rooms.length) {
@@ -183,10 +268,33 @@ class HomekeepPanel extends HTMLElement {
 
   _render() {
     if (!this.shadowRoot) return;
-    const body = this._view === "rooms-settings" ? this._settings() : this._home();
+    const typed = this.shadowRoot.querySelector("form.add input[name=name]")?.value;
+    const typedDue = this.shadowRoot.querySelector("form.add input[name=due]")?.value;
+    const body =
+      this._view === "rooms-settings" ? this._settings() : this._view === "room" ? this._room() : this._home();
     const error = this._error ? `<div class="error">${esc(this._error)}</div>` : "";
     this.shadowRoot.innerHTML = `<style>${STYLE}</style>${this._header()}<main>${error}${body}</main>`;
+    // Keep what was typed while saving; clear it once the task is added.
+    if (this._saving && typed !== undefined) {
+      this.shadowRoot.querySelector("form.add input[name=name]").value = typed;
+      this.shadowRoot.querySelector("form.add input[name=due]").value = typedDue;
+    }
   }
+}
+
+function todayIso() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+function dueLabel(due) {
+  if (!due) return { text: "", cls: "" };
+  const days = Math.round((Date.parse(due) - Date.parse(todayIso())) / 86400000);
+  if (days === 0) return { text: "Due today", cls: "today" };
+  if (days === 1) return { text: "Tomorrow", cls: "" };
+  if (days > 1) return { text: `In ${days} days`, cls: "" };
+  if (days === -1) return { text: "1 day overdue", cls: "overdue" };
+  return { text: `${-days} days overdue`, cls: "overdue" };
 }
 
 function esc(s) {

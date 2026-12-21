@@ -20,6 +20,8 @@ def _data(hass: HomeAssistant):
 def async_register(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_rooms_list)
     websocket_api.async_register_command(hass, ws_rooms_set)
+    websocket_api.async_register_command(hass, ws_tasks_list)
+    websocket_api.async_register_command(hass, ws_task_create)
 
 
 @websocket_api.websocket_command({vol.Required("type"): "homekeep/rooms/list"})
@@ -46,3 +48,35 @@ async def ws_rooms_set(
         connection.send_error(msg["id"], websocket_api.ERR_INVALID_FORMAT, str(err))
         return
     connection.send_result(msg["id"], {"rooms": _data(hass).rooms()})
+
+
+@websocket_api.websocket_command(
+    {vol.Required("type"): "homekeep/tasks/list", vol.Required("area_id"): str}
+)
+@callback
+def ws_tasks_list(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    connection.send_result(msg["id"], {"tasks": _data(hass).tasks_in_room(msg["area_id"])})
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "homekeep/task/create",
+        vol.Required("name"): str,
+        vol.Required("area_id"): str,
+        vol.Optional("due"): vol.Any(str, None),
+    }
+)
+@websocket_api.async_response
+async def ws_task_create(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    try:
+        task = await _data(hass).async_create_task(
+            name=msg["name"], area_id=msg["area_id"], due=msg.get("due")
+        )
+    except ValueError as err:
+        connection.send_error(msg["id"], websocket_api.ERR_INVALID_FORMAT, str(err))
+        return
+    connection.send_result(msg["id"], {"task": task})
