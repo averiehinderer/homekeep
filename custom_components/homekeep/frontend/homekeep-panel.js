@@ -36,14 +36,24 @@ const STYLE = `
   .room ha-icon { --mdc-icon-size: 32px; color: var(--primary-color); }
   .room .name { font-size: 15px; line-height: 1.25; width: 100%; overflow: hidden;
                 display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
-  form.add { display: flex; flex-wrap: wrap; gap: 8px; padding: 12px 16px; align-items: center; }
-  form.add input[type=text] { flex: 1 1 200px; }
-  form.add input { font: inherit; padding: 10px 12px; border-radius: 8px; min-height: 44px; box-sizing: border-box;
-                   border: 1px solid var(--divider-color); background: var(--card-background-color);
-                   color: var(--primary-text-color); }
-  form.add button { font: inherit; font-weight: 500; padding: 0 20px; min-height: 44px; border: none; border-radius: 8px;
-                    background: var(--primary-color); color: var(--text-primary-color); cursor: pointer; }
+  form.add { display: flex; flex-direction: column; gap: 10px; padding: 12px 16px; }
+  form.add .line { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  form.add input[data-field=name] { flex: 1 1 200px; }
+  form.add input, form.add select { font: inherit; padding: 8px 12px; border-radius: 8px; min-height: 44px;
+                   box-sizing: border-box; border: 1px solid var(--divider-color);
+                   background: var(--card-background-color); color: var(--primary-text-color); }
+  form.add input[type=number] { width: 80px; }
+  form.add .lbl { color: var(--secondary-text-color); }
+  form.add .hint-inline { font-size: 13px; }
+  form.add button.primary { font: inherit; font-weight: 500; padding: 0 20px; min-height: 44px; border: none;
+                    border-radius: 8px; background: var(--primary-color); color: var(--text-primary-color); cursor: pointer; }
   form.add button:disabled { opacity: 0.5; cursor: default; }
+  .seg { display: inline-flex; border: 1px solid var(--divider-color); border-radius: 8px; overflow: hidden; }
+  .seg button { font: inherit; font-size: 14px; padding: 0 14px; min-height: 40px; border: none; cursor: pointer;
+                background: none; color: var(--primary-text-color); border-left: 1px solid var(--divider-color); }
+  .seg button:first-child { border-left: none; }
+  .seg button.on { background: var(--primary-color); color: var(--text-primary-color); }
+  .row .sub { font-size: 13px; color: var(--secondary-text-color); margin-top: 2px; }
   .due { font-size: 13px; color: var(--secondary-text-color); white-space: nowrap; }
   .due.overdue { color: var(--error-color); }
   .due.today { color: var(--primary-color); }
@@ -68,6 +78,7 @@ class HomekeepPanel extends HTMLElement {
     this._tasks = null;
     this._saving = false;
     this._error = null;
+    this._form = newForm();
   }
 
   set hass(hass) {
@@ -87,6 +98,7 @@ class HomekeepPanel extends HTMLElement {
       this.shadowRoot.addEventListener("click", (e) => this._onClick(e));
       this.shadowRoot.addEventListener("change", (e) => this._onChange(e));
       this.shadowRoot.addEventListener("submit", (e) => this._onSubmit(e));
+      this.shadowRoot.addEventListener("input", (e) => this._onInput(e));
     }
     this._render();
   }
@@ -134,24 +146,49 @@ class HomekeepPanel extends HTMLElement {
     this._render();
   }
 
+  _onInput(e) {
+    const field = e.target.closest("form.add [data-field]");
+    if (!field) return;
+    this._form[field.dataset.field] = field.value;
+  }
+
+  _recurrencePayload() {
+    const f = this._form;
+    if (f.type === "once") return { type: "once" };
+    const rec = { type: f.type, every: parseInt(f.every, 10), unit: f.unit };
+    if (f.type === "fixed") rec.anchor = f.anchor;
+    return rec;
+  }
+
   async _onSubmit(e) {
     e.preventDefault();
     const form = e.target;
     if (!form.matches("form.add") || this._saving) return;
-    const name = form.elements.name.value.trim();
+    const name = this._form.name.trim();
     if (!name) return;
-    const due = form.elements.due.value || null;
     this._saving = true;
     this._render();
+    let ok = false;
     try {
-      await this._hass.callWS({ type: "homekeep/task/create", name, area_id: this._roomId, due });
+      await this._hass.callWS({
+        type: "homekeep/task/create",
+        name,
+        area_id: this._roomId,
+        recurrence: this._recurrencePayload(),
+        deadline: this._form.type === "once" && this._form.deadline ? this._form.deadline : null,
+      });
       this._error = null;
+      ok = true;
     } catch (err) {
       this._error = err.message || String(err);
     }
     this._saving = false;
+    if (ok) {
+      // Keep the chosen type and interval for the next task; clear the name.
+      this._form = { ...this._form, name: "", deadline: "" };
+    }
     await this._loadTasks();
-    this.shadowRoot.querySelector("form.add input[name=name]")?.focus();
+    this.shadowRoot.querySelector("form.add input[data-field=name]")?.focus();
   }
 
   _onClick(e) {
@@ -167,9 +204,13 @@ class HomekeepPanel extends HTMLElement {
       this._view = "home";
       this._roomId = null;
       this._tasks = null;
+      this._form = newForm();
       this._render();
     } else if (action === "room") {
       this._openRoom(btn.dataset.area);
+    } else if (action === "type") {
+      this._form.type = btn.dataset.type;
+      this._render();
     }
   }
 
@@ -229,11 +270,40 @@ class HomekeepPanel extends HTMLElement {
   }
 
   _room() {
+    const f = this._form;
+    const dis = this._saving ? "disabled" : "";
+    const typeBtn = (type, label) =>
+      `<button type="button" role="radio" aria-checked="${f.type === type}" data-action="type" data-type="${type}"
+               class="${f.type === type ? "on" : ""}" ${dis}>${label}</button>`;
+    const unitSelect = `<select data-field="unit" aria-label="Unit" ${dis}>
+        ${["days", "weeks", "months"].map((u) => `<option value="${u}" ${f.unit === u ? "selected" : ""}>${u}</option>`).join("")}
+      </select>`;
+    const every = `<span class="lbl">Every</span>
+      <input type="number" data-field="every" min="1" max="3650" value="${esc(f.every)}" aria-label="Repeat every" required ${dis}>
+      ${unitSelect}`;
+    let options;
+    if (f.type === "standard") {
+      options = `${every}<span class="lbl hint-inline">after it's done</span>`;
+    } else if (f.type === "fixed") {
+      options = `${every}<span class="lbl">starting</span>
+        <input type="date" data-field="anchor" value="${esc(f.anchor)}" aria-label="Start date" required ${dis}>`;
+    } else {
+      options = `<span class="lbl">Deadline</span>
+        <input type="date" data-field="deadline" value="${esc(f.deadline)}" aria-label="Deadline (optional)" ${dis}>
+        <span class="lbl hint-inline">optional</span>`;
+    }
     const form = `<form class="add" autocomplete="off">
-        <input type="text" name="name" placeholder="Add a task, like “Wipe counters”" maxlength="100"
-               aria-label="Task name" required ${this._saving ? "disabled" : ""}>
-        <input type="date" name="due" value="${todayIso()}" aria-label="Due date" ${this._saving ? "disabled" : ""}>
-        <button type="submit" ${this._saving ? "disabled" : ""}>Add</button>
+        <div class="line">
+          <input type="text" data-field="name" value="${esc(f.name)}" placeholder="Add a task, like “Wipe counters”"
+                 maxlength="100" aria-label="Task name" required ${dis}>
+          <button type="submit" class="primary" ${dis}>Add</button>
+        </div>
+        <div class="line">
+          <div class="seg" role="radiogroup" aria-label="Task type">
+            ${typeBtn("standard", "Repeats")}${typeBtn("fixed", "Fixed schedule")}${typeBtn("once", "One-off")}
+          </div>
+        </div>
+        <div class="line options">${options}</div>
       </form>`;
     let list;
     if (!this._tasks) list = `<div class="empty">Loading…</div>`;
@@ -242,7 +312,10 @@ class HomekeepPanel extends HTMLElement {
       list = this._tasks
         .map((t) => {
           const d = dueLabel(t.due);
-          return `<div class="row"><span class="name">${esc(t.name)}</span><span class="due ${d.cls}">${esc(d.text)}</span></div>`;
+          return `<div class="row">
+            <div class="name">${esc(t.name)}<div class="sub">${esc(scheduleLabel(t.recurrence))}</div></div>
+            <span class="due ${d.cls}">${esc(d.text)}</span>
+          </div>`;
         })
         .join("");
     return `<div class="card">${form}</div><h2>Tasks</h2><div class="card">${list}</div>`;
@@ -268,17 +341,10 @@ class HomekeepPanel extends HTMLElement {
 
   _render() {
     if (!this.shadowRoot) return;
-    const typed = this.shadowRoot.querySelector("form.add input[name=name]")?.value;
-    const typedDue = this.shadowRoot.querySelector("form.add input[name=due]")?.value;
     const body =
       this._view === "rooms-settings" ? this._settings() : this._view === "room" ? this._room() : this._home();
     const error = this._error ? `<div class="error">${esc(this._error)}</div>` : "";
     this.shadowRoot.innerHTML = `<style>${STYLE}</style>${this._header()}<main>${error}${body}</main>`;
-    // Keep what was typed while saving; clear it once the task is added.
-    if (this._saving && typed !== undefined) {
-      this.shadowRoot.querySelector("form.add input[name=name]").value = typed;
-      this.shadowRoot.querySelector("form.add input[name=due]").value = typedDue;
-    }
   }
 }
 
@@ -287,8 +353,24 @@ function todayIso() {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
 
+function newForm() {
+  return { name: "", type: "standard", every: "1", unit: "weeks", anchor: todayIso(), deadline: "" };
+}
+
+function everyText(rec) {
+  const unit = rec.every === 1 ? rec.unit.replace(/s$/, "") : rec.unit;
+  return rec.every === 1 ? `Every ${unit}` : `Every ${rec.every} ${unit}`;
+}
+
+function scheduleLabel(rec) {
+  if (!rec || rec.type === "once") return "One-off";
+  if (rec.type === "standard") return everyText(rec);
+  const start = new Date(`${rec.anchor}T00:00`).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  return `${everyText(rec)}, fixed from ${start}`;
+}
+
 function dueLabel(due) {
-  if (!due) return { text: "", cls: "" };
+  if (!due) return { text: "No deadline", cls: "" };
   const days = Math.round((Date.parse(due) - Date.parse(todayIso())) / 86400000);
   if (days === 0) return { text: "Due today", cls: "today" };
   if (days === 1) return { text: "Tomorrow", cls: "" };

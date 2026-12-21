@@ -6,7 +6,7 @@ A Home Assistant custom integration (installed via HACS) that replaces Tody for 
 
 ## Decisions (confirmed by Averie)
 1. Name `homekeep`, sidebar title "Chores".
-2. Recurrence is Tody-style: the next due date counts from the last completion.
+2. Three task types: **Repeats** (Tody-style, next due counts from the last completion; the main case and the form's default), **Fixed schedule** (anchored to calendar dates; missed occurrences don't stack), **One-off** (optional deadline). The add form doesn't lead with a due date.
 3. The Completed list shows today only. Every completion is kept permanently in History, and also logged to the HA logbook.
 4. Unassigned tasks are visible to everyone.
 5. Doing a task early is allowed and restarts its interval.

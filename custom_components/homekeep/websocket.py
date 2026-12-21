@@ -65,7 +65,8 @@ def ws_tasks_list(
         vol.Required("type"): "homekeep/task/create",
         vol.Required("name"): str,
         vol.Required("area_id"): str,
-        vol.Optional("due"): vol.Any(str, None),
+        vol.Optional("recurrence"): vol.Any(dict, None),
+        vol.Optional("deadline"): vol.Any(str, None),
     }
 )
 @websocket_api.async_response
@@ -74,7 +75,10 @@ async def ws_task_create(
 ) -> None:
     try:
         task = await _data(hass).async_create_task(
-            name=msg["name"], area_id=msg["area_id"], due=msg.get("due")
+            name=msg["name"],
+            area_id=msg["area_id"],
+            recurrence=msg.get("recurrence"),
+            deadline=msg.get("deadline"),
         )
     except ValueError as err:
         connection.send_error(msg["id"], websocket_api.ERR_INVALID_FORMAT, str(err))

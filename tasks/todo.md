@@ -5,9 +5,9 @@
 - [x] **Task 2: Configurable room list.** Read HA areas; settings screen picks which show. Accept: choices persist across restart; areas existing at first setup start enabled; HA areas added later appear unselected. Test: `pytest tests/test_rooms.py`.
 
 ## Phase 2: Core loop
-- [x] **Task 3: Add a one-off task in a room.** Room view with add form; websocket `homekeep/task/create`.
+- [x] **Task 3: Add tasks in a room.** Room page with add form. Three types: *Repeats* (every N days/weeks/months after it's done; the default), *Fixed schedule* (every N from an anchor date), *One-off* (optional deadline). Schedule math in `schedule.py`.
 - [ ] **Task 4: Home checklist.** Due list with checkboxes; checking moves to today's Completed list. Writes a permanent completion record to `homekeep.history_<year>` from day one.
-- [ ] **Task 5: Recurring tasks.** `schedule.py`, Tody-style interval from last completion; early completion restarts. Unit tests for month ends and DST.
+- [ ] **Task 5: Completing advances the schedule.** Hook `schedule.next_due_after_completion` into checking off: repeats count from the day done, fixed schedules jump to the next occurrence (missed ones don't stack), one-offs move to History. Date math already unit-tested in Task 3.
 
 ## Phase 3: Two-person household
 - [ ] **Task 6: Assign to a person.** Your due list = yours + unassigned.

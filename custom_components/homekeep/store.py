@@ -6,7 +6,6 @@ so saving tasks never rewrites history.
 
 from __future__ import annotations
 
-from datetime import date
 from typing import Any
 
 from homeassistant.util import dt as dt_util
@@ -17,6 +16,7 @@ from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers.storage import Store
 
 from .const import DOMAIN
+from .schedule import Recurrence, first_due, parse_date
 
 STORAGE_KEY = f"{DOMAIN}.tasks"
 STORAGE_VERSION = 1
@@ -46,7 +46,7 @@ class HomekeepData:
             return
         self.enabled_rooms = list(data.get("enabled_rooms", []))
         self.known_rooms = set(data.get("known_rooms", []))
-        self.tasks = {t["id"]: t for t in data.get("tasks", [])}
+        self.tasks = {t["id"]: _upgrade_task(t) for t in data.get("tasks", [])}
 
     async def async_save(self) -> None:
         await self._store.async_save(
@@ -92,9 +92,19 @@ class HomekeepData:
         return sorted(tasks, key=lambda t: (t["due"] or "9999-12-31", t["name"].casefold()))
 
     async def async_create_task(
-        self, *, name: str, area_id: str, due: str | None = None
+        self,
+        *,
+        name: str,
+        area_id: str,
+        recurrence: dict[str, Any] | None = None,
+        deadline: str | None = None,
     ) -> dict[str, Any]:
-        """Add a one-off task. `due` is YYYY-MM-DD; defaults to today."""
+        """Add a task.
+
+        `recurrence` is {"type": "standard"|"fixed", "every": N, "unit": ...,
+        "anchor": "YYYY-MM-DD" (fixed only)} or {"type": "once"}.
+        Defaults to a one-off. `deadline` (YYYY-MM-DD) applies to one-offs only.
+        """
         name = name.strip()
         if not name:
             raise ValueError("Task name can't be empty")
@@ -102,24 +112,33 @@ class HomekeepData:
             raise ValueError(f"Task name is longer than {MAX_NAME_LENGTH} characters")
         if ar.async_get(self.hass).async_get_area(area_id) is None:
             raise ValueError(f"Unknown area: {area_id}")
-        if due is None:
-            due = dt_util.now().date().isoformat()
-        else:
-            try:
-                due = date.fromisoformat(due).isoformat()
-            except ValueError as err:
-                raise ValueError(f"Invalid due date: {due}") from err
+        rec = Recurrence.from_dict(recurrence or {"type": "once"})
+        deadline_date = None
+        if deadline:
+            if rec.type != "once":
+                raise ValueError("Only one-off tasks take a deadline")
+            deadline_date = parse_date(deadline, "deadline")
 
+        due = first_due(rec, dt_util.now().date(), deadline_date)
         task = {
             "id": ulid_now(),
             "name": name,
             "area_id": area_id,
-            "due": due,
-            "recurrence": None,  # one-off; recurring tasks arrive in Task 5
+            "recurrence": rec.as_dict(),
+            "due": due.isoformat() if due else None,
             "assignee": None,  # person entity id; Task 6
             "created_at": dt_util.utcnow().isoformat(),
-            "completed_at": None,
+            "last_completed": None,
+            "completed_at": None,  # set when a one-off is finished
         }
         self.tasks[task["id"]] = task
         await self.async_save()
         return task
+
+
+def _upgrade_task(task: dict[str, Any]) -> dict[str, Any]:
+    """Tasks saved before task types existed were one-offs with a deadline."""
+    if task.get("recurrence") is None:
+        task["recurrence"] = {"type": "once"}
+    task.setdefault("last_completed", None)
+    return task
