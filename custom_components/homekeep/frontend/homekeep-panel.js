@@ -129,6 +129,12 @@ class HomekeepPanel extends HTMLElement {
         type: "homekeep/subscribe",
       });
       console.info("homekeep: live updates on");
+      // The phone app drops the connection when it goes to the background and
+      // reconnects when reopened. Updates sent in between are lost, so catch up
+      // every time the connection comes back.
+      this._conn = this._hass.connection;
+      this._onReconnect ??= () => this._refreshSoon();
+      this._conn.addEventListener("ready", this._onReconnect);
     } catch (err) {
       console.warn("homekeep: live updates unavailable", err);
     }
@@ -170,6 +176,12 @@ class HomekeepPanel extends HTMLElement {
       this._unsub();
       this._unsub = null;
     }
+    if (this._conn && this._onReconnect) {
+      this._conn.removeEventListener("ready", this._onReconnect);
+      this._conn = null;
+    }
+    window.removeEventListener("focus", this._onVisible);
+    window.removeEventListener("pageshow", this._onVisible);
     clearTimeout(this._midnightTimer);
     clearTimeout(this._refreshTimer);
     clearInterval(this._pollTimer);
@@ -183,9 +195,12 @@ class HomekeepPanel extends HTMLElement {
 
   connectedCallback() {
     this._onVisible ??= () => {
-      if (document.visibilityState === "visible") this._refresh();
+      if (document.visibilityState === "visible") this._refreshSoon();
     };
     document.addEventListener("visibilitychange", this._onVisible);
+    // The app's WebView doesn't always report visibility changes; these cover it.
+    window.addEventListener("focus", this._onVisible);
+    window.addEventListener("pageshow", this._onVisible);
     this._scheduleMidnight();
     this._startPolling();
     if (this._hass) {
