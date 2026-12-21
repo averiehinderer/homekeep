@@ -1,14 +1,25 @@
 {
   "domain": "homekeep",
   "name": "Homekeep Chores",
-  "codeowners": ["@averiehinderer"],
+  "after_dependencies": [
+    "logbook",
+    "person"
+  ],
+  "codeowners": [
+    "@averiehinderer"
+  ],
   "config_flow": true,
-  "after_dependencies": ["logbook", "person"],
-  "dependencies": ["frontend", "http", "panel_custom", "websocket_api"],
+  "dependencies": [
+    "frontend",
+    "http",
+    "panel_custom",
+    "websocket_api"
+  ],
   "documentation": "https://github.com/averiehinderer/homekeep",
   "integration_type": "service",
   "iot_class": "local_push",
+  "issue_tracker": "https://github.com/averiehinderer/homekeep/issues",
   "requirements": [],
   "single_config_entry": true,
-  "version": "0.10.0"
+  "version": "1.0.0"
 }
