@@ -115,8 +115,22 @@ class HomekeepPanel extends HTMLElement {
   set hass(hass) {
     const first = !this._hass;
     this._hass = hass;
-    if (first) this._load();
+    if (first) {
+      this._applyUrl();
+      this._load();
+    }
     this._subscribe();
+  }
+
+  // Deep links for widgets and app shortcuts:
+  //   /homekeep?list=everyone   Home with the whole household's due list
+  //   /homekeep?room=<area_id>  straight into a room
+  _applyUrl() {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("list") === "everyone") this._everyone = true;
+    if (params.get("list") === "mine") this._everyone = false;
+    const room = params.get("room");
+    if (room) this._openRoom(room);
   }
 
   // Live updates: Home Assistant sends an event whenever chores, rooms or
@@ -204,6 +218,7 @@ class HomekeepPanel extends HTMLElement {
     this._scheduleMidnight();
     this._startPolling();
     if (this._hass) {
+      this._applyUrl();
       this._subscribe();
       this._refresh(); // catch up on anything missed while away
     }
