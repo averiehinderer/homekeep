@@ -20,6 +20,6 @@
 
 ## Phase 5: Polish
 - [x] **Task 11: Edit, delete, undo.** Tap a task in its room to edit name, room, type/schedule, next due, who. Delete keeps history. Undo on Completed today restores due date, turn and last-done; only the latest check-off of a task can be undone; logbook says "marked not done".
-- [ ] **Task 12: Day rollover and deleted HA areas.**
+- [x] **Task 12: Day rollover and deleted HA areas.** Midnight tick refreshes pages and counters. Tasks whose area was deleted stay due and appear under a "No room" button, where they can be moved.
 - [ ] **Task 13: Mobile layout pass.**
 - [ ] **Task 14: HACS packaging.** `hacs.json`, README, release.

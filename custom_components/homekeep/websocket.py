@@ -137,7 +137,13 @@ async def ws_home(
     ]
     connection.send_result(
         msg["id"],
-        {"today": data.today(), "me": me, "due": due, "completed_today": done},
+        {
+            "today": data.today(),
+            "me": me,
+            "due": due,
+            "completed_today": done,
+            "no_room_count": data.orphaned_count(),
+        },
     )
 
 

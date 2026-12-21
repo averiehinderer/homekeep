@@ -17,7 +17,7 @@ from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.storage import Store
 
-from .const import DOMAIN, SIGNAL_UPDATED
+from .const import DOMAIN, NO_ROOM, SIGNAL_UPDATED
 from .history import History
 from .schedule import Recurrence, first_due, next_due_after_completion, parse_date
 
@@ -77,6 +77,9 @@ class HomekeepData:
             for a in sorted(areas, key=lambda a: a.name.casefold())
         ]
 
+    def orphaned_count(self) -> int:
+        return len(self.tasks_in_room(NO_ROOM))
+
     async def async_set_enabled_rooms(self, area_ids: list[str]) -> None:
         existing = {a.id for a in ar.async_get(self.hass).async_list_areas()}
         unknown = set(area_ids) - existing
@@ -88,13 +91,21 @@ class HomekeepData:
 
     # Tasks
 
+    def _area_ids(self) -> set[str]:
+        return {a.id for a in ar.async_get(self.hass).async_list_areas()}
+
     def tasks_in_room(self, area_id: str) -> list[dict[str, Any]]:
-        """Open tasks in a room, soonest due first."""
-        tasks = [
-            t
-            for t in self.tasks.values()
-            if t["area_id"] == area_id and t["completed_at"] is None
-        ]
+        """Open tasks in a room, soonest due first.
+
+        NO_ROOM lists tasks whose area has been deleted from Home Assistant,
+        so they can be moved somewhere else.
+        """
+        if area_id == NO_ROOM:
+            existing = self._area_ids()
+            match = lambda t: t["area_id"] not in existing  # noqa: E731
+        else:
+            match = lambda t: t["area_id"] == area_id  # noqa: E731
+        tasks = [t for t in self.tasks.values() if match(t) and t["completed_at"] is None]
         return sorted(tasks, key=lambda t: (t["due"] or "9999-12-31", t["name"].casefold()))
 
     def today(self) -> str:

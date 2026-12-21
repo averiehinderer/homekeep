@@ -89,6 +89,8 @@ const STYLE = `
   form.add button.danger { font: inherit; font-weight: 500; min-height: 44px; padding: 0 16px; border-radius: 8px; cursor: pointer;
                            background: none; color: var(--error-color); border: 1px solid var(--error-color); }
   .dialog button.danger-fill { background: var(--error-color); }
+  .room.warn-room { color: var(--error-color); border-color: var(--error-color); }
+  .room.warn-room svg { width: 32px; height: 32px; }
   .h2row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
   .seg.small button { min-height: 30px; font-size: 13px; padding: 0 10px; }
   .row.check { cursor: pointer; }
@@ -108,6 +110,9 @@ const ICON_BACK = "M20,11V13H8L13.5,18.5L12.08,19.92L4.16,12L12.08,4.08L13.5,5.5
 const ICON_COG = "M12,15.5A3.5,3.5 0 0,1 8.5,12A3.5,3.5 0 0,1 12,8.5A3.5,3.5 0 0,1 15.5,12A3.5,3.5 0 0,1 12,15.5M19.43,12.97C19.47,12.65 19.5,12.33 19.5,12C19.5,11.67 19.47,11.34 19.43,11L21.54,9.37C21.73,9.22 21.78,8.95 21.66,8.73L19.66,5.27C19.54,5.05 19.27,4.96 19.05,5.05L16.56,6.05C16.04,5.66 15.5,5.32 14.87,5.07L14.5,2.42C14.46,2.18 14.25,2 14,2H10C9.75,2 9.54,2.18 9.5,2.42L9.13,5.07C8.5,5.32 7.96,5.66 7.44,6.05L4.95,5.05C4.73,4.96 4.46,5.05 4.34,5.27L2.34,8.73C2.21,8.95 2.27,9.22 2.46,9.37L4.57,11C4.53,11.34 4.5,11.67 4.5,12C4.5,12.33 4.53,12.65 4.57,12.97L2.46,14.63C2.27,14.78 2.21,15.05 2.34,15.27L4.34,18.73C4.46,18.95 4.73,19.03 4.95,18.95L7.44,17.94C7.96,18.34 8.5,18.68 9.13,18.93L9.5,21.58C9.54,21.82 9.75,22 10,22H14C14.25,22 14.46,21.82 14.5,21.58L14.87,18.93C15.5,18.67 16.04,18.34 16.56,17.94L19.05,18.95C19.27,19.03 19.54,18.95 19.66,18.73L21.66,15.27C21.78,15.05 21.73,14.78 21.54,14.63L19.43,12.97Z";
 const ICON_HISTORY = "M13.5,8H12V13L16.28,15.54L17,14.33L13.5,12.25V8M13,3A9,9 0 0,0 4,12H1L4.96,16.03L9,12H6A7,7 0 0,1 13,5A7,7 0 0,1 20,12A7,7 0 0,1 13,19C11.07,19 9.32,18.21 8.06,16.94L6.64,18.36C8.27,20 10.5,21 13,21A9,9 0 0,0 22,12A9,9 0 0,0 13,3";
 const ICON_MENU = "M3,6H21V8H3V6M3,11H21V13H3V11M3,16H21V18H3V16Z";
+
+const NO_ROOM = "_no_room";
+const ICON_ALERT = "M13,14H11V10H13M13,18H11V16H13M1,21H23L12,2L1,21Z";
 
 const svg = (path) =>
   `<svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor"><path d="${path}"></path></svg>`;
@@ -537,6 +542,12 @@ class HomekeepPanel extends HTMLElement {
     }
     if (this._view === "room") {
       const room = this._rooms?.find((r) => r.area_id === this._roomId);
+      if (this._roomId === NO_ROOM) {
+        return `<header>
+          <button data-action="back" aria-label="Back">${svg(ICON_BACK)}</button>
+          <h1>No room</h1>
+        </header>`;
+      }
       return `<header>
         <button data-action="back" aria-label="Back">${svg(ICON_BACK)}</button>
         <h1>${esc(room ? room.name : "Room")}</h1>
@@ -632,14 +643,19 @@ class HomekeepPanel extends HTMLElement {
       : `<div class="empty">Nothing checked off yet today.</div>`;
 
     const rooms = this._rooms.filter((r) => r.enabled);
-    const roomGrid = rooms.length
+    const noRoom = h.no_room_count
+      ? `<button class="room warn-room" data-action="room" data-area="${NO_ROOM}">
+          ${svg(ICON_ALERT)}<span class="name">No room · ${h.no_room_count}</span>
+        </button>`
+      : "";
+    const roomGrid = rooms.length || noRoom
       ? `<div class="rooms">${rooms
           .map(
             (r) => `<button class="room" data-action="room" data-area="${esc(r.area_id)}">
               ${this._roomIcon(r)}<span class="name">${esc(r.name)}</span>
             </button>`
           )
-          .join("")}</div>`
+          .join("")}${noRoom}</div>`
       : `<div class="card"><div class="empty">No rooms yet. Use the settings button to choose which areas show up here.</div></div>`;
 
     return `<div class="columns">
@@ -680,6 +696,7 @@ class HomekeepPanel extends HTMLElement {
           <input type="text" data-field="name" value="${esc(f.name)}" maxlength="100" aria-label="Task name" required ${dis}></label>
          <label class="line"><span class="lbl fixed">Room</span>
           <select data-field="area" aria-label="Room" ${dis}>
+            ${(this._rooms || []).some((r) => r.area_id === f.area) ? "" : `<option value="" selected disabled>Pick a room</option>`}
             ${(this._rooms || []).map((r) => `<option value="${esc(r.area_id)}" ${f.area === r.area_id ? "selected" : ""}>${esc(r.name)}</option>`).join("")}
           </select></label>`
       : `<div class="line">
@@ -724,7 +741,10 @@ class HomekeepPanel extends HTMLElement {
 
   _room() {
     const dis = this._saving ? "disabled" : "";
-    const form = `<form class="add" autocomplete="off">${this._taskFields(this._form, dis, false)}</form>`;
+    const form =
+      this._roomId === NO_ROOM
+        ? `<p class="hint">These tasks were in rooms that have since been deleted from Home Assistant. Tap one to move it to another room.</p>`
+        : `<div class="card"><form class="add" autocomplete="off">${this._taskFields(this._form, dis, false)}</form></div>`;
     let list;
     if (!this._tasks) list = `<div class="empty">Loading…</div>`;
     else if (!this._tasks.length) list = `<div class="empty">No tasks in this room yet.</div>`;
@@ -732,7 +752,7 @@ class HomekeepPanel extends HTMLElement {
       list = this._tasks
         .map((t) => this._checkRow(t, `${scheduleLabel(t.recurrence)} · ${this._whoLabel(t)}`, true))
         .join("");
-    return `<div class="card">${form}</div><h2>Tasks · tap one to edit</h2><div class="card">${list}</div>`;
+    return `${form}<h2>Tasks · tap one to edit</h2><div class="card">${list}</div>`;
   }
 
   _editView() {
@@ -774,6 +794,11 @@ class HomekeepPanel extends HTMLElement {
   async _saveEdit() {
     const f = this._form;
     if (!f.name.trim()) return;
+    if (!(this._rooms || []).some((r) => r.area_id === f.area)) {
+      this._error = "Pick a room for this task.";
+      this._render();
+      return;
+    }
     this._saving = true;
     this._render();
     try {
