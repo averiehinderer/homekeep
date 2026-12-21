@@ -15,8 +15,8 @@
 
 ## Phase 4: Widget and history
 - [x] **Task 8: Count sensors.** `sensor.chores_<person>_due` / `_done_today` (their tasks + unassigned) and `sensor.chores_household_due` / `_done_today`. Update on every change; midnight tick resets them. New HA people get counters automatically.
-- [ ] **Task 9: Android widget.** Template widget + pinned shortcut that opens the person's list. Check refresh and tap behaviour on a real phone first.
-- [ ] **Task 10: History view and logbook.** Paged history (overall and per room); logbook entry per completion; finished one-offs appear here.
+- [x] **Task 9: Android widget.** Template widget + pinned shortcut to `/homekeep` (verified on Averie's phone: shortcut opens Chores, count updates fast). Guide: docs/android-widget.md.
+- [x] **Task 10: History view and logbook.** `homekeep/history` pages newest-first across yearly files (overall or per room). History button on Home and in each room. Logbook line per check-off.
 
 ## Phase 5: Polish
 - [ ] **Task 11: Edit, delete, undo.** Undo removes the history record and updates counts; logbook shows "marked not done".

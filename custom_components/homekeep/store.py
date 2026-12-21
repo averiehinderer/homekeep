@@ -114,6 +114,16 @@ class HomekeepData:
         ]
         return sorted(people, key=lambda p: (p["name"].casefold(), p["entity_id"]))
 
+    def _name_of(self, person: str | None) -> str | None:
+        for p in self.people():
+            if p["entity_id"] == person:
+                return p["name"]
+        return None
+
+    def _area_name(self, area_id: str) -> str | None:
+        area = ar.async_get(self.hass).async_get_area(area_id)
+        return area.name if area else None
+
     def person_for_user(self, user_id: str | None) -> str | None:
         if user_id is None:
             return None
@@ -196,6 +206,8 @@ class HomekeepData:
             "area_id": task["area_id"],
             "user_id": user_id,
             "person": person,
+            "person_name": self._name_of(person),
+            "area_name": self._area_name(task["area_id"]),
             "completed_at": dt_util.utcnow().isoformat(),
             "date": done_on.isoformat(),
             "was_due": task["due"],
@@ -213,7 +225,20 @@ class HomekeepData:
             task["assignee"] = self._next_in_rotation(base, members)
         await self.history.async_add(record)
         await self.async_save()
+        self._log(record)
         return record
+
+    def _log(self, record: dict[str, Any]) -> None:
+        """Logbook line, so check-offs also show on HA's Activity page."""
+        if "logbook" not in self.hass.config.components:
+            return
+        from homeassistant.components import logbook  # noqa: PLC0415
+
+        where = f" ({record['area_name']})" if record["area_name"] else ""
+        who = f" by {record['person_name']}" if record["person_name"] else ""
+        logbook.async_log_entry(
+            self.hass, "Chores", f"{record['task_name']}{where} completed{who}", DOMAIN
+        )
 
     async def async_completed_today(self) -> list[dict[str, Any]]:
         return await self.history.async_on_date(self.today())

@@ -72,6 +72,9 @@ const STYLE = `
   .chip.on { border-color: var(--primary-color); background: rgba(3,169,244,0.08); }
   .chip input { width: 16px; height: 16px; }
   .warn { color: var(--error-color); }
+  .more { display: flex; justify-content: center; margin: 8px 0 24px; }
+  .more button { font: inherit; font-weight: 500; min-height: 40px; padding: 0 20px; border-radius: 8px; cursor: pointer;
+                 border: 1px solid var(--divider-color); background: var(--card-background-color); color: var(--primary-color); }
   .h2row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
   .seg.small button { min-height: 30px; font-size: 13px; padding: 0 10px; }
   .row.check { cursor: pointer; }
@@ -89,6 +92,7 @@ const STYLE = `
 
 const ICON_BACK = "M20,11V13H8L13.5,18.5L12.08,19.92L4.16,12L12.08,4.08L13.5,5.5L8,11H20Z";
 const ICON_COG = "M12,15.5A3.5,3.5 0 0,1 8.5,12A3.5,3.5 0 0,1 12,8.5A3.5,3.5 0 0,1 15.5,12A3.5,3.5 0 0,1 12,15.5M19.43,12.97C19.47,12.65 19.5,12.33 19.5,12C19.5,11.67 19.47,11.34 19.43,11L21.54,9.37C21.73,9.22 21.78,8.95 21.66,8.73L19.66,5.27C19.54,5.05 19.27,4.96 19.05,5.05L16.56,6.05C16.04,5.66 15.5,5.32 14.87,5.07L14.5,2.42C14.46,2.18 14.25,2 14,2H10C9.75,2 9.54,2.18 9.5,2.42L9.13,5.07C8.5,5.32 7.96,5.66 7.44,6.05L4.95,5.05C4.73,4.96 4.46,5.05 4.34,5.27L2.34,8.73C2.21,8.95 2.27,9.22 2.46,9.37L4.57,11C4.53,11.34 4.5,11.67 4.5,12C4.5,12.33 4.53,12.65 4.57,12.97L2.46,14.63C2.27,14.78 2.21,15.05 2.34,15.27L4.34,18.73C4.46,18.95 4.73,19.03 4.95,18.95L7.44,17.94C7.96,18.34 8.5,18.68 9.13,18.93L9.5,21.58C9.54,21.82 9.75,22 10,22H14C14.25,22 14.46,21.82 14.5,21.58L14.87,18.93C15.5,18.67 16.04,18.34 16.56,17.94L19.05,18.95C19.27,19.03 19.54,18.95 19.66,18.73L21.66,15.27C21.78,15.05 21.73,14.78 21.54,14.63L19.43,12.97Z";
+const ICON_HISTORY = "M13.5,8H12V13L16.28,15.54L17,14.33L13.5,12.25V8M13,3A9,9 0 0,0 4,12H1L4.96,16.03L9,12H6A7,7 0 0,1 13,5A7,7 0 0,1 20,12A7,7 0 0,1 13,19C11.07,19 9.32,18.21 8.06,16.94L6.64,18.36C8.27,20 10.5,21 13,21A9,9 0 0,0 22,12A9,9 0 0,0 13,3";
 const ICON_MENU = "M3,6H21V8H3V6M3,11H21V13H3V11M3,16H21V18H3V16Z";
 
 const svg = (path) =>
@@ -103,6 +107,9 @@ class HomekeepPanel extends HTMLElement {
     this._tasks = null;
     this._homeData = null; // { today, me, due, completed_today }
     this._people = [];
+    this._history = null; // { records, more, loading }
+    this._historyArea = null;
+    this._backTo = "home";
     this._me = null;
     this._everyone = false;
     this._completing = new Set();
@@ -163,6 +170,7 @@ class HomekeepPanel extends HTMLElement {
   async _refresh() {
     if (!this._hass) return;
     if (this._view === "room") await this._loadTasks();
+    if (this._view === "history") await this._loadHistory(false);
     await this._load();
   }
 
@@ -326,6 +334,36 @@ class HomekeepPanel extends HTMLElement {
     return rec;
   }
 
+  async _openHistory(areaId) {
+    this._backTo = this._view === "room" ? "room" : "home";
+    this._view = "history";
+    this._historyArea = areaId || null;
+    this._history = null;
+    this._render();
+    await this._loadHistory(false);
+  }
+
+  async _loadHistory(more) {
+    const prev = more && this._history ? this._history.records : [];
+    const last = prev[prev.length - 1];
+    if (this._history) this._history.loading = true;
+    this._render();
+    try {
+      const res = await this._hass.callWS({
+        type: "homekeep/history",
+        limit: 50,
+        area_id: this._historyArea,
+        before: last ? [last.completed_at, last.id] : null,
+      });
+      this._history = { records: [...prev, ...res.records], more: res.more, loading: false };
+      this._error = null;
+    } catch (err) {
+      this._error = err.message || String(err);
+      if (this._history) this._history.loading = false;
+    }
+    this._render();
+  }
+
   async _onSubmit(e) {
     e.preventDefault();
     const form = e.target;
@@ -367,10 +405,20 @@ class HomekeepPanel extends HTMLElement {
     } else if (action === "settings") {
       this._view = "rooms-settings";
       this._render();
+    } else if (action === "back" && this._view === "history" && this._backTo === "room") {
+      this._view = "room";
+      this._history = null;
+      this._render();
+      this._loadTasks();
+    } else if (action === "history") {
+      this._openHistory(btn.dataset.area);
+    } else if (action === "more-history") {
+      this._loadHistory(true);
     } else if (action === "back") {
       this._view = "home";
       this._roomId = null;
       this._tasks = null;
+      this._history = null;
       this._form = { ...newForm(), who: this._people.length > 1 ? "rotate" : "anyone" };
       this._render();
       this._load();
@@ -442,11 +490,19 @@ class HomekeepPanel extends HTMLElement {
   }
 
   _header() {
+    if (this._view === "history") {
+      const room = this._historyArea && this._rooms?.find((r) => r.area_id === this._historyArea);
+      return `<header>
+        <button data-action="back" aria-label="Back">${svg(ICON_BACK)}</button>
+        <h1>${room ? `${esc(room.name)} history` : "History"}</h1>
+      </header>`;
+    }
     if (this._view === "room") {
       const room = this._rooms?.find((r) => r.area_id === this._roomId);
       return `<header>
         <button data-action="back" aria-label="Back">${svg(ICON_BACK)}</button>
         <h1>${esc(room ? room.name : "Room")}</h1>
+        <button data-action="history" data-area="${esc(this._roomId)}" aria-label="Room history" title="Room history">${svg(ICON_HISTORY)}</button>
       </header>`;
     }
     if (this._view === "rooms-settings") {
@@ -461,6 +517,7 @@ class HomekeepPanel extends HTMLElement {
     return `<header>
       ${menu}
       <h1>Chores</h1>
+      <button data-action="history" aria-label="History" title="History">${svg(ICON_HISTORY)}</button>
       <button data-action="settings" aria-label="Choose rooms" title="Choose rooms">${svg(ICON_COG)}</button>
     </header>`;
   }
@@ -605,6 +662,37 @@ class HomekeepPanel extends HTMLElement {
     return `<div class="card">${form}</div><h2>Tasks</h2><div class="card">${list}</div>`;
   }
 
+  _historyView() {
+    const h = this._history;
+    if (!h) return `<div class="empty">Loading…</div>`;
+    if (!h.records.length) return `<div class="card"><div class="empty">Nothing checked off yet.</div></div>`;
+    const groups = [];
+    for (const r of h.records) {
+      const g = groups[groups.length - 1];
+      if (g && g.date === r.date) g.items.push(r);
+      else groups.push({ date: r.date, items: [r] });
+    }
+    const body = groups
+      .map((g) => {
+        const rows = g.items
+          .map((r) => {
+            const who = r.person ? (r.person === this._me ? "You" : this._personName(r.person) || r.person_name) : "";
+            const sub = [this._historyArea ? null : r.area_name, who].filter(Boolean).join(" · ");
+            return `<div class="row">
+              <div class="name">${esc(r.task_name)}<div class="sub">${esc(sub)}</div></div>
+              <span class="due">${esc(timeLabel(r.completed_at))}</span>
+            </div>`;
+          })
+          .join("");
+        return `<h2>${esc(dayHeading(g.date))} · ${g.items.length}</h2><div class="card">${rows}</div>`;
+      })
+      .join("");
+    const more = h.more
+      ? `<div class="more"><button data-action="more-history" ${h.loading ? "disabled" : ""}>${h.loading ? "Loading…" : "Show older"}</button></div>`
+      : "";
+    return body + more;
+  }
+
   _dialog() {
     if (!this._confirmId) return "";
     const t = this._tasks?.find((x) => x.id === this._confirmId);
@@ -655,7 +743,13 @@ class HomekeepPanel extends HTMLElement {
       caret = null; // some input types don't support selection
     }
     const body =
-      this._view === "rooms-settings" ? this._settings() : this._view === "room" ? this._room() : this._home();
+      this._view === "rooms-settings"
+        ? this._settings()
+        : this._view === "room"
+          ? this._room()
+          : this._view === "history"
+            ? this._historyView()
+            : this._home();
     const error = this._error ? `<div class="error">${esc(this._error)}</div>` : "";
     this.shadowRoot.innerHTML = `<style>${STYLE}</style>${this._header()}<main>${error}${body}</main>${this._dialog()}`;
     if (field) {
@@ -675,6 +769,15 @@ class HomekeepPanel extends HTMLElement {
 function todayIso() {
   const d = new Date();
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+function dayHeading(iso) {
+  const days = Math.round((Date.parse(todayIso()) - Date.parse(iso)) / 86400000);
+  if (days === 0) return "Today";
+  if (days === 1) return "Yesterday";
+  const d = new Date(`${iso}T00:00`);
+  const sameYear = d.getFullYear() === new Date().getFullYear();
+  return d.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric", year: sameYear ? undefined : "numeric" });
 }
 
 function longDate(iso) {

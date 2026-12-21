@@ -28,6 +28,7 @@ def async_register(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_home)
     websocket_api.async_register_command(hass, ws_people)
     websocket_api.async_register_command(hass, ws_subscribe)
+    websocket_api.async_register_command(hass, ws_history)
 
 
 @websocket_api.websocket_command({vol.Required("type"): "homekeep/rooms/list"})
@@ -169,3 +170,29 @@ def ws_subscribe(
 
     connection.subscriptions[msg["id"]] = async_dispatcher_connect(hass, SIGNAL_UPDATED, forward)
     connection.send_result(msg["id"])
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "homekeep/history",
+        vol.Optional("limit", default=50): vol.All(int, vol.Range(min=1, max=200)),
+        vol.Optional("before"): vol.Any(None, [str]),
+        vol.Optional("area_id"): vol.Any(None, str),
+    }
+)
+@websocket_api.async_response
+async def ws_history(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """A page of past completions, newest first. Pass the last record's
+    [completed_at, id] as `before` to get the next page."""
+    before = msg.get("before")
+    if before is not None and len(before) != 2:
+        connection.send_error(msg["id"], websocket_api.ERR_INVALID_FORMAT, "before is [completed_at, id]")
+        return
+    records, more = await _data(hass).history.async_page(
+        limit=msg["limit"], before=tuple(before) if before else None, area_id=msg.get("area_id")
+    )
+    names = _area_names(hass)
+    records = [{**r, "area_name": names.get(r["area_id"], r.get("area_name"))} for r in records]
+    connection.send_result(msg["id"], {"records": records, "more": more})
