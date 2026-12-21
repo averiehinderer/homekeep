@@ -18,8 +18,9 @@ jobs:
       - uses: hacs/action@main
         with:
           category: integration
-          # Brand icons live in the home-assistant/brands repo; not submitted.
-          ignore: brands
+          # Only needed to be listed in the default Marketplace, not as a
+          # custom repository: brand icons, a license and repo topics.
+          ignore: brands license topics
 
   tests:
     runs-on: ubuntu-latest
