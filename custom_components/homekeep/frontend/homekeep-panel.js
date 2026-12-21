@@ -25,7 +25,7 @@ const STYLE = `
   label.row { cursor: pointer; }
   input[type=checkbox] { width: 20px; height: 20px; accent-color: var(--primary-color); margin: 0; }
   .rooms { display: grid; gap: 12px;
-           grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); }
+           grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); }
   .room { display: flex; flex-direction: column; align-items: center; justify-content: center;
           gap: 8px; height: 112px; padding: 12px; box-sizing: border-box; cursor: pointer;
           background: var(--card-background-color); color: var(--primary-text-color);
@@ -38,7 +38,7 @@ const STYLE = `
                 display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
   form.add { display: flex; flex-direction: column; gap: 10px; padding: 12px 16px; }
   form.add .line { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-  form.add input[data-field=name] { flex: 1 1 200px; }
+  form.add input[data-field=name] { flex: 1 1 0; min-width: 0; }
   form.add input, form.add select { font: inherit; padding: 8px 12px; border-radius: 8px; min-height: 44px;
                    box-sizing: border-box; border: 1px solid var(--divider-color);
                    background: var(--card-background-color); color: var(--primary-text-color); }
@@ -49,7 +49,7 @@ const STYLE = `
                     border-radius: 8px; background: var(--primary-color); color: var(--text-primary-color); cursor: pointer; }
   form.add button:disabled { opacity: 0.5; cursor: default; }
   .seg { display: inline-flex; border: 1px solid var(--divider-color); border-radius: 8px; overflow: hidden; }
-  .seg button { font: inherit; font-size: 14px; padding: 0 14px; min-height: 40px; border: none; cursor: pointer;
+  .seg button { font: inherit; font-size: 14px; padding: 0 12px; min-height: 40px; border: none; cursor: pointer;
                 background: none; color: var(--primary-text-color); border-left: 1px solid var(--divider-color); }
   .seg button:first-child { border-left: none; }
   .seg button.on { background: var(--primary-color); color: var(--text-primary-color); }
@@ -75,13 +75,14 @@ const STYLE = `
   .more { display: flex; justify-content: center; margin: 8px 0 24px; }
   .more button { font: inherit; font-weight: 500; min-height: 40px; padding: 0 20px; border-radius: 8px; cursor: pointer;
                  border: 1px solid var(--divider-color); background: var(--card-background-color); color: var(--primary-color); }
-  .row .box { display: flex; align-items: center; cursor: pointer; padding: 4px; margin: -4px; }
+  .row .box { display: flex; align-items: center; cursor: pointer; padding: 12px; margin: -12px; }
   .edit-btn { flex: 1; text-align: left; background: none; border: none; padding: 0; font: inherit;
               color: inherit; cursor: pointer; }
   .undo { font: inherit; font-size: 13px; font-weight: 500; background: none; border: none; cursor: pointer;
           color: var(--primary-color); padding: 4px 8px; margin-right: -8px; }
   form.edit .lbl.fixed { width: 80px; flex: none; }
-  form.edit label.line input, form.edit label.line select { flex: 1 1 200px; }
+  form.edit label.line input, form.edit label.line select { flex: 1 1 0; min-width: 0; }
+  form.edit label.line { flex-wrap: nowrap; }
   .actions-line { margin-top: 8px; }
   .actions-line .spacer { flex: 1; }
   form.add button.ghost { font: inherit; font-weight: 500; min-height: 44px; padding: 0 16px; border: none; border-radius: 8px;
