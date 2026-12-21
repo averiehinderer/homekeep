@@ -96,6 +96,18 @@ const STYLE = `
   .paused-box { color: var(--secondary-text-color); }
   .paused-box svg { width: 20px; height: 20px; }
   form.edit label.line input.switch { flex: none; width: 20px; height: 20px; min-height: 0; }
+  .link-row { width: 100%; background: none; border: none; font: inherit; color: inherit; text-align: left; cursor: pointer; }
+  .link-row svg, .file-row svg { color: var(--secondary-text-color); }
+  .filebtn { font-weight: 500; color: var(--primary-color); white-space: nowrap; }
+  .map-row select { font: inherit; padding: 8px 12px; border-radius: 8px; min-height: 44px; max-width: 55%;
+                    border: 1px solid var(--divider-color); background: var(--card-background-color); color: var(--primary-text-color); }
+  .import-actions { display: flex; justify-content: flex-end; margin-bottom: 24px; }
+  .import-actions button, .import-done button { font: inherit; font-weight: 500; min-height: 44px; padding: 0 20px; border: none;
+                    border-radius: 8px; background: var(--primary-color); color: var(--text-primary-color); cursor: pointer; }
+  .import-actions button:disabled { opacity: 0.5; cursor: default; }
+  .import-done { padding: 20px; }
+  .import-done h3 { margin: 0 0 8px; font-size: 18px; font-weight: 500; }
+  .import-done p { margin: 0 0 16px; color: var(--secondary-text-color); }
   .h2row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
   .seg.small button { min-height: 30px; font-size: 13px; padding: 0 10px; }
   .row.check { cursor: pointer; }
@@ -117,6 +129,7 @@ const ICON_HISTORY = "M13.5,8H12V13L16.28,15.54L17,14.33L13.5,12.25V8M13,3A9,9 0
 const ICON_MENU = "M3,6H21V8H3V6M3,11H21V13H3V11M3,16H21V18H3V16Z";
 
 const NO_ROOM = "_no_room";
+const ICON_CHEVRON = "M8.59,16.58L13.17,12L8.59,7.41L10,6L16,12L10,18L8.59,16.58Z";
 const ICON_PAUSE = "M14,19H18V5H14M6,19H10V5H6V19Z";
 const ICON_ALERT = "M13,14H11V10H13M13,18H11V16H13M1,21H23L12,2L1,21Z";
 
@@ -440,6 +453,18 @@ class HomekeepPanel extends HTMLElement {
       this._history = null;
       this._render();
       this._loadTasks();
+    } else if (action === "open-import") {
+      this._view = "import";
+      this._import = { rooms: {}, people: {} };
+      this._render();
+    } else if (action === "import-run") {
+      this._importRun();
+    } else if ((action === "back" && this._view === "import") || action === "import-finish") {
+      const done = this._import?.result;
+      this._import = null;
+      this._view = done ? "home" : "rooms-settings";
+      this._render();
+      this._load();
     } else if (action === "back" && this._view === "edit") {
       this._closeEdit();
     } else if (action === "edit") {
@@ -499,6 +524,18 @@ class HomekeepPanel extends HTMLElement {
   }
 
   _onChange(e) {
+    if (e.target.matches?.("input[data-import-file]")) {
+      this._onImportFile(e.target);
+      return;
+    }
+    const mapRoom = e.target.closest("select[data-map-room]");
+    const mapPerson = e.target.closest("select[data-map-person]");
+    if (mapRoom || mapPerson) {
+      if (mapRoom) this._import.rooms[mapRoom.dataset.mapRoom] = mapRoom.value;
+      else this._import.people[mapPerson.dataset.mapPerson] = mapPerson.value;
+      this._importPreview();
+      return;
+    }
     const pausedBox = e.target.closest("input[data-field=paused]");
     if (pausedBox) {
       this._form.paused = pausedBox.checked;
@@ -568,7 +605,13 @@ class HomekeepPanel extends HTMLElement {
     if (this._view === "rooms-settings") {
       return `<header>
         <button data-action="back" aria-label="Back">${svg(ICON_BACK)}</button>
-        <h1>Choose rooms</h1>
+        <h1>Settings</h1>
+      </header>`;
+    }
+    if (this._view === "import") {
+      return `<header>
+        <button data-action="back" aria-label="Back">${svg(ICON_BACK)}</button>
+        <h1>Import chores</h1>
       </header>`;
     }
     const menu = this._narrow
@@ -578,7 +621,7 @@ class HomekeepPanel extends HTMLElement {
       ${menu}
       <h1>Chores</h1>
       <button data-action="history" aria-label="History" title="History">${svg(ICON_HISTORY)}</button>
-      <button data-action="settings" aria-label="Choose rooms" title="Choose rooms">${svg(ICON_COG)}</button>
+      <button data-action="settings" aria-label="Settings" title="Settings">${svg(ICON_COG)}</button>
     </header>`;
   }
 
@@ -946,8 +989,142 @@ class HomekeepPanel extends HTMLElement {
         </label>`
       )
       .join("");
-    return `<p class="hint">Rooms come from your Home Assistant areas. Pick the ones that should appear on the Chores page.</p>
-      <div class="card">${rows}</div>`;
+    return `<h2>Rooms</h2>
+      <p class="hint">Rooms come from your Home Assistant areas. Pick the ones that should appear on the Chores page.</p>
+      <div class="card">${rows}</div>
+      ${this._importCard()}`;
+  }
+
+  _importCard() {
+    if (!this._hass?.user?.is_admin) return "";
+    return `<h2>Import</h2>
+      <div class="card"><button class="row link-row" data-action="open-import">
+        <span class="name">Import chores from a file<div class="sub">CSV or YAML, for example a list copied from another chore app</div></span>
+        ${svg(ICON_CHEVRON)}</button></div>`;
+  }
+
+  // Import
+
+  _importView() {
+    const im = this._import;
+    if (im.result) {
+      const r = im.result;
+      const extra = [
+        r.duplicates ? `${r.duplicates} already existed` : "",
+        r.skipped ? `${r.skipped} in skipped rooms` : "",
+        r.create_areas.length ? `New areas: ${r.create_areas.map(esc).join(", ")}` : "",
+      ].filter(Boolean);
+      return `<div class="card"><div class="import-done">
+        <h3>Added ${plural(r.added, "chore")}</h3>
+        ${extra.length ? `<p>${extra.join(" · ")}</p>` : ""}
+        <button class="primary" data-action="import-finish">Done</button>
+      </div></div>`;
+    }
+    const pick = `<div class="card"><label class="row file-row">
+        <span class="name">${im.fileName ? esc(im.fileName) : "Choose a CSV or YAML file"}
+          <div class="sub">Columns: room, chore, frequency_days, assignee, currently_with, next_due, status</div></span>
+        <span class="filebtn">${im.fileName ? "Change" : "Choose file"}</span>
+        <input type="file" data-import-file accept=".csv,.yaml,.yml,.txt,text/csv,text/plain" hidden>
+      </label></div>`;
+    if (im.error) return `${pick}<div class="error">${esc(im.error)}</div>`;
+    const pv = im.preview;
+    if (!pv) return pick + (im.busy ? `<div class="empty">Reading…</div>` : "");
+
+    const areaOpts = (this._rooms || [])
+      .map((a) => [a.area_id, a.name]);
+    const roomRows = pv.rooms
+      .map((r) => {
+        const opts = [
+          ...areaOpts,
+          ["create", `New area “${r.name}”`],
+          ["skip", "Don't import"],
+        ];
+        return `<label class="row map-row"><span class="name">${esc(r.name)}<div class="sub">${plural(r.count, "chore")}</div></span>
+          <select data-map-room="${esc(r.name)}" ${im.busy ? "disabled" : ""}>
+            ${opts.map(([v, l]) => `<option value="${esc(v)}" ${v === r.match ? "selected" : ""}>${esc(l)}</option>`).join("")}
+          </select></label>`;
+      })
+      .join("");
+    const peopleRows = pv.people
+      .map((p) => {
+        const opts = [...this._people.map((x) => [x.entity_id, x.name]), ["", "Anyone"]];
+        return `<label class="row map-row"><span class="name">${esc(p.name)}<div class="sub">${plural(p.count, "chore")}</div></span>
+          <select data-map-person="${esc(p.name)}" ${im.busy ? "disabled" : ""}>
+            ${opts.map(([v, l]) => `<option value="${esc(v)}" ${v === p.match ? "selected" : ""}>${esc(l)}</option>`).join("")}
+          </select></label>`;
+      })
+      .join("");
+    const facts = [
+      `${plural(pv.total, "chore")} in ${plural(pv.rooms.length, "room")}`,
+      pv.paused ? `${pv.paused} paused` : "",
+      pv.duplicates ? `${pv.duplicates} already here, will be skipped` : "",
+      pv.skipped ? `${pv.skipped} in rooms you're not importing` : "",
+    ].filter(Boolean);
+    return `${pick}
+      <p class="hint">${facts.join(" · ")}</p>
+      <h2>Rooms</h2>
+      <p class="hint">Pick the Home Assistant area for each room in the file.</p>
+      <div class="card">${roomRows}</div>
+      ${pv.people.length ? `<h2>People</h2>
+      <p class="hint">Chores that rotate take turns among everyone in Home Assistant, starting with whoever's turn it was.</p>
+      <div class="card">${peopleRows}</div>` : ""}
+      <div class="import-actions">
+        <button class="primary" data-action="import-run" ${im.busy || !pv.new ? "disabled" : ""}>
+          ${im.busy ? "Working…" : pv.new ? `Import ${plural(pv.new, "chore")}` : "Nothing new to import"}</button>
+      </div>`;
+  }
+
+  async _importPreview() {
+    const im = this._import;
+    im.busy = true;
+    this._render();
+    try {
+      im.preview = await this._hass.callWS({
+        type: "homekeep/import/preview", text: im.text, rooms: im.rooms, people: im.people,
+      });
+      im.error = null;
+    } catch (err) {
+      im.preview = null;
+      im.error = err.message || String(err);
+    }
+    im.busy = false;
+    this._render();
+  }
+
+  async _importRun() {
+    const im = this._import;
+    im.busy = true;
+    this._render();
+    try {
+      im.result = await this._hass.callWS({
+        type: "homekeep/import/run", text: im.text, rooms: im.rooms, people: im.people,
+      });
+      im.error = null;
+    } catch (err) {
+      im.error = err.message || String(err);
+    }
+    im.busy = false;
+    this._render();
+  }
+
+  _onImportFile(input) {
+    const file = input.files?.[0];
+    if (!file) return;
+    if (file.size > 1_000_000) {
+      this._import = { fileName: file.name, error: "That file is too big (1 MB at most).", rooms: {}, people: {} };
+      this._render();
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      this._import = { fileName: file.name, text: String(reader.result), rooms: {}, people: {} };
+      this._importPreview();
+    };
+    reader.onerror = () => {
+      this._import = { fileName: file.name, error: "Couldn't read that file.", rooms: {}, people: {} };
+      this._render();
+    };
+    reader.readAsText(file);
   }
 
   _render() {
@@ -970,7 +1147,9 @@ class HomekeepPanel extends HTMLElement {
             ? this._historyView()
             : this._view === "edit"
               ? this._editView()
-            : this._home();
+              : this._view === "import"
+                ? this._importView()
+                : this._home();
     const error = this._error ? `<div class="error">${esc(this._error)}</div>` : "";
     this.shadowRoot.innerHTML = `<style>${STYLE}</style>${this._header()}<main>${error}${body}</main>${this._dialog()}`;
     if (field) {
@@ -985,6 +1164,10 @@ class HomekeepPanel extends HTMLElement {
       }
     }
   }
+}
+
+function plural(n, word) {
+  return `${n} ${word}${n === 1 ? "" : "s"}`;
 }
 
 function todayIso() {

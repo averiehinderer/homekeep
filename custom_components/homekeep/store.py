@@ -306,23 +306,73 @@ class HomekeepData:
 
         assign, assignee = self._resolve_assign(assign, creator)
         due = first_due(rec, dt_util.now().date(), deadline_date)
-        task = {
+        task = self._new_task(
+            name, area_id, rec, due.isoformat() if due else None, assign, assignee
+        )
+        self.tasks[task["id"]] = task
+        await self.async_save()
+        return task
+
+
+    async def async_import(self, tasks: list[dict[str, Any]], new_areas: list[str]) -> int:
+        """Add many tasks in one save, creating areas first.
+
+        A task's area_id may be "create:<name>" for an area in `new_areas`.
+        Created areas are enabled on the Chores page, as are the areas the
+        imported tasks land in.
+        """
+        registry = ar.async_get(self.hass)
+        created: dict[str, str] = {}
+        for name in new_areas:
+            area = registry.async_get_area_by_name(name) or registry.async_create(name)
+            created[f"create:{name}"] = area.id
+        built = []
+        for t in tasks:
+            area_id = created.get(t["area_id"], t["area_id"])
+            name, rec, _ = self._validate(t["name"], area_id, t["recurrence"], None)
+            assign, assignee = self._resolve_assign(t["assign"], None)
+            built.append(
+                self._new_task(name, area_id, rec, t["due"], assign, assignee, paused=t["paused"])
+            )
+        for task in built:
+            self.tasks[task["id"]] = task
+        self.known_rooms |= self._area_ids()
+        self.enabled_rooms = sorted(set(self.enabled_rooms) | {t["area_id"] for t in built})
+        await self.async_save()
+        return len(built)
+
+    def open_task_keys(self) -> set[tuple[str, str]]:
+        """(area id, casefolded name) of every open task, to spot duplicates."""
+        return {
+            (t["area_id"], t["name"].casefold())
+            for t in self.tasks.values()
+            if t["completed_at"] is None
+        }
+
+    @staticmethod
+    def _new_task(
+        name: str,
+        area_id: str,
+        rec: Recurrence,
+        due: str | None,
+        assign: dict[str, Any],
+        assignee: str | None,
+        *,
+        paused: bool = False,
+    ) -> dict[str, Any]:
+        return {
             "id": ulid_now(),
             "name": name,
             "area_id": area_id,
             "recurrence": rec.as_dict(),
-            "due": due.isoformat() if due else None,
+            "due": due,
             "assign": assign,  # {"mode": "anyone" | "person" | "rotate", ...}
             "assignee": assignee,  # whose turn it is now (person entity id), or None
             "created_at": dt_util.utcnow().isoformat(),
             "last_completed": None,
             "completed_at": None,  # set when a one-off is finished
-            "paused": False,
+            "paused": paused,
         }
-        self.tasks[task["id"]] = task
-        await self.async_save()
-        return task
-
 
     def _validate(
         self, name: str, area_id: str, recurrence: dict[str, Any] | None, deadline: str | None

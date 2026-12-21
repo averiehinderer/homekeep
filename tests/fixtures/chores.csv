@@ -1,0 +1,7 @@
+room,chore,assignee,currently_with,status,next_due,frequency_days_suggested,notes
+Kitchen/Dining,Wipe counters,Rotate (all),Sam,overdue,2027-03-08,3,
+Kitchen/Dining,Mop floor,Alex,,active,2027-03-12,7,"Use the blue mop, not the sponge"
+Kitchen/Dining,Clean oven,Anyone,,paused,,90,
+Main Bathroom,Scrub tub,Sam,,active,2027-03-20,14,
+Main Bathroom,Wash bath mat,Rotate (all),Alex,active,2027-03-15,30,
+Garden,Prune roses,Anyone,,active,2027-04-01,365,

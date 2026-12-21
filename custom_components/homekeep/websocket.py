@@ -10,8 +10,12 @@ from homeassistant.components import websocket_api
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
+from homeassistant.util import dt as dt_util
 
+from . import importer
 from .const import DOMAIN, SIGNAL_UPDATED
+
+MAX_IMPORT_CHARS = 1_000_000
 
 
 def _data(hass: HomeAssistant):
@@ -32,6 +36,8 @@ def async_register(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_task_update)
     websocket_api.async_register_command(hass, ws_task_delete)
     websocket_api.async_register_command(hass, ws_task_undo)
+    websocket_api.async_register_command(hass, ws_import_preview)
+    websocket_api.async_register_command(hass, ws_import_run)
 
 
 @websocket_api.websocket_command({vol.Required("type"): "homekeep/rooms/list"})
@@ -276,3 +282,79 @@ async def ws_task_undo(
         connection.send_error(msg["id"], websocket_api.ERR_NOT_FOUND, str(err))
         return
     connection.send_result(msg["id"])
+
+
+# Import
+
+
+def _import_plan(hass: HomeAssistant, msg: dict[str, Any]):
+    """Parse the file and plan the import with the given (or suggested) matches."""
+    data = _data(hass)
+    chores = importer.parse(msg["text"])
+    if not chores:
+        raise ValueError("The file has no chores in it")
+    areas = {r["area_id"]: r["name"] for r in data.rooms()}
+    people = {p["entity_id"]: p["name"] for p in data.people()}
+    rooms, persons = importer.matches(chores, areas, people)
+    room_map = {r["name"]: r["match"] for r in rooms} | msg.get("rooms", {})
+    people_map = {p["name"]: p["match"] for p in persons} | msg.get("people", {})
+    for r in rooms:
+        r["match"] = room_map[r["name"]]
+    for p in persons:
+        p["match"] = people_map[p["name"]]
+    plan = importer.plan(
+        chores,
+        room_map=room_map,
+        people_map=people_map,
+        existing=data.open_task_keys(),
+        known_areas=set(areas),
+        known_people=list(people),
+        today=dt_util.now().date(),
+    )
+    summary = {
+        "total": len(chores),
+        "new": len(plan.tasks),
+        "paused": sum(1 for t in plan.tasks if t["paused"]),
+        "duplicates": plan.duplicates,
+        "skipped": plan.skipped,
+        "create_areas": plan.create_areas,
+        "rooms": rooms,
+        "people": persons,
+    }
+    return plan, summary
+
+
+IMPORT_SCHEMA = {
+    vol.Required("text"): vol.All(str, vol.Length(max=MAX_IMPORT_CHARS, msg="The file is too big (1 MB at most)")),
+    vol.Optional("rooms"): {str: str},
+    vol.Optional("people"): {str: str},
+}
+
+
+@websocket_api.websocket_command({vol.Required("type"): "homekeep/import/preview", **IMPORT_SCHEMA})
+@websocket_api.require_admin
+@callback
+def ws_import_preview(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    try:
+        _, summary = _import_plan(hass, msg)
+    except ValueError as err:
+        connection.send_error(msg["id"], websocket_api.ERR_INVALID_FORMAT, str(err))
+        return
+    connection.send_result(msg["id"], summary)
+
+
+@websocket_api.websocket_command({vol.Required("type"): "homekeep/import/run", **IMPORT_SCHEMA})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_import_run(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    try:
+        plan, summary = _import_plan(hass, msg)
+        summary["added"] = await _data(hass).async_import(plan.tasks, plan.create_areas)
+    except ValueError as err:
+        connection.send_error(msg["id"], websocket_api.ERR_INVALID_FORMAT, str(err))
+        return
+    connection.send_result(msg["id"], summary)

@@ -11,7 +11,7 @@
   - Verify: `pytest tests/test_paused.py`; full suite; preview of room + edit page.
   - Depends on: none. Files: `store.py`, `websocket.py`, `frontend/homekeep-panel.js`, `tests/test_paused.py`. Size: S.
 
-- [ ] **Task 2: Import a CSV whose rooms already match**
+- [x] **Task 2: Import a CSV whose rooms already match**
   - Description: Settings › Import chores: pick a file, see a preview (N chores in M rooms, K duplicates to skip, any row errors with line numbers), press Import, see a summary. This slice requires every room to match an existing area by name.
   - Acceptance:
     - [ ] `importer.parse` reads the real `tody_chores.csv` (126 rows) including quoted notes, paused rows and empty `next_due`; bad rows raise errors naming the line.
@@ -20,7 +20,7 @@
   - Verify: `pytest tests/test_importer.py tests/test_import_api.py`; mock-panel preview screenshot.
   - Depends on: Task 1. Files: `importer.py`, `websocket.py`, `store.py`, `frontend/homekeep-panel.js`, tests. Size: M.
 
-- [ ] **Task 3: Review matches, create missing areas, YAML**
+- [x] **Task 3: Review matches, create missing areas, YAML**
   - Description: The preview lists each source room with a dropdown (suggested area / another area / Create area "<name>" / Skip) and each person name with a dropdown of HA People (or Anyone). YAML files in the transcription's shape import the same way.
   - Acceptance:
     - [ ] Unmatched rooms default to "Create area"; import creates those areas and enables them on the Chores page.
@@ -30,7 +30,7 @@
   - Depends on: Task 2. Files: `importer.py`, `websocket.py`, `frontend/homekeep-panel.js`, tests. Size: M.
 
 ### Checkpoint: Import
-- [ ] Full suite passes; CI green.
+- [x] Full suite passes; CI green.
 - [ ] Averie imports the real Tody file on her Home Assistant: 117 active + 9 paused chores in the right rooms, turns and due dates match Tody.
 - [ ] Re-importing the same file adds nothing.
 
