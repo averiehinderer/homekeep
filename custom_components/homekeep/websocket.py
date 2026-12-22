@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+from functools import wraps
 from typing import Any
 
 import voluptuous as vol
 
 from homeassistant.components import websocket_api
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import Unauthorized
 from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.util import dt as dt_util
@@ -20,6 +22,20 @@ MAX_IMPORT_CHARS = 1_000_000
 
 def _data(hass: HomeAssistant):
     return hass.data[DOMAIN]["data"]
+
+
+def _require_edit(func):
+    """Refuse a command that changes something when the account is view-only."""
+
+    @wraps(func)
+    def with_edit(
+        hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+    ) -> None:
+        if not _data(hass).can_edit(connection.user):
+            raise Unauthorized
+        func(hass, connection, msg)
+
+    return with_edit
 
 
 @callback
@@ -40,6 +56,8 @@ def async_register(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_import_run)
     websocket_api.async_register_command(hass, ws_export_tasks)
     websocket_api.async_register_command(hass, ws_export_history)
+    websocket_api.async_register_command(hass, ws_accounts_list)
+    websocket_api.async_register_command(hass, ws_accounts_set)
 
 
 @websocket_api.websocket_command({vol.Required("type"): "homekeep/rooms/list"})
@@ -56,6 +74,7 @@ def ws_rooms_list(
         vol.Required("area_ids"): [str],
     }
 )
+@_require_edit
 @websocket_api.async_response
 async def ws_rooms_set(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
@@ -88,6 +107,7 @@ def ws_tasks_list(
         vol.Optional("assign"): vol.Any(dict, None),
     }
 )
+@_require_edit
 @websocket_api.async_response
 async def ws_task_create(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
@@ -122,7 +142,12 @@ def ws_people(
 ) -> None:
     data = _data(hass)
     connection.send_result(
-        msg["id"], {"people": data.people(), "me": data.person_for_user(_user_id(connection))}
+        msg["id"],
+        {
+            "people": data.people(),
+            "me": data.person_for_user(_user_id(connection)),
+            "can_edit": data.can_edit(connection.user),
+        },
     )
 
 
@@ -158,6 +183,7 @@ async def ws_home(
 @websocket_api.websocket_command(
     {vol.Required("type"): "homekeep/task/complete", vol.Required("task_id"): str}
 )
+@_require_edit
 @websocket_api.async_response
 async def ws_task_complete(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
@@ -228,6 +254,7 @@ async def ws_history(
         vol.Optional("paused"): bool,
     }
 )
+@_require_edit
 @websocket_api.async_response
 async def ws_task_update(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
@@ -252,6 +279,7 @@ async def ws_task_update(
 @websocket_api.websocket_command(
     {vol.Required("type"): "homekeep/task/delete", vol.Required("task_id"): str}
 )
+@_require_edit
 @websocket_api.async_response
 async def ws_task_delete(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
@@ -271,6 +299,7 @@ async def ws_task_delete(
         vol.Required("date"): str,
     }
 )
+@_require_edit
 @websocket_api.async_response
 async def ws_task_undo(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
@@ -286,13 +315,47 @@ async def ws_task_undo(
     connection.send_result(msg["id"])
 
 
+# Which accounts may change chores (admins only)
+
+
+@websocket_api.websocket_command({vol.Required("type"): "homekeep/accounts/list"})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_accounts_list(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    connection.send_result(msg["id"], {"accounts": await _data(hass).async_accounts()})
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "homekeep/accounts/set",
+        vol.Required("user_id"): str,
+        vol.Required("can_edit"): bool,
+    }
+)
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_accounts_set(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    data = _data(hass)
+    try:
+        await data.async_set_can_edit(msg["user_id"], msg["can_edit"])
+    except ValueError as err:
+        connection.send_error(msg["id"], websocket_api.ERR_INVALID_FORMAT, str(err))
+        return
+    connection.send_result(msg["id"], {"accounts": await data.async_accounts()})
+
+
 # Import
 
 
-def _import_plan(hass: HomeAssistant, msg: dict[str, Any]):
+async def _async_import_plan(hass: HomeAssistant, msg: dict[str, Any]):
     """Parse the file and plan the import with the given (or suggested) matches."""
     data = _data(hass)
-    chores = importer.parse(msg["text"])
+    # A big file takes seconds to read; don't hold up the rest of Home Assistant.
+    chores = await hass.async_add_executor_job(importer.parse, msg["text"])
     if not chores:
         raise ValueError("The file has no chores in it")
     areas = {r["area_id"]: r["name"] for r in data.rooms()}
@@ -335,12 +398,12 @@ IMPORT_SCHEMA = {
 
 @websocket_api.websocket_command({vol.Required("type"): "homekeep/import/preview", **IMPORT_SCHEMA})
 @websocket_api.require_admin
-@callback
-def ws_import_preview(
+@websocket_api.async_response
+async def ws_import_preview(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
 ) -> None:
     try:
-        _, summary = _import_plan(hass, msg)
+        _, summary = await _async_import_plan(hass, msg)
     except ValueError as err:
         connection.send_error(msg["id"], websocket_api.ERR_INVALID_FORMAT, str(err))
         return
@@ -354,7 +417,7 @@ async def ws_import_run(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
 ) -> None:
     try:
-        plan, summary = _import_plan(hass, msg)
+        plan, summary = await _async_import_plan(hass, msg)
         summary["added"] = await _data(hass).async_import(plan.tasks, plan.create_areas)
     except ValueError as err:
         connection.send_error(msg["id"], websocket_api.ERR_INVALID_FORMAT, str(err))

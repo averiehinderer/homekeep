@@ -14,6 +14,7 @@ Household chores for Home Assistant: rooms, repeating tasks, and a due list for 
 - **Edit, pause or delete** a task by tapping it in its room. Paused tasks never come due.
 - **Import** a chore list from CSV or YAML, and **export** chores or history as CSV (see below).
 - **History** of every check-off, overall or per room, kept permanently in one storage file per year. Check-offs also show in the logbook.
+- **View-only accounts**: an admin can untick an account under gear › Who can change chores, for example for a guest or wall tablet. It can still look and export. New accounts can change chores until you untick them; accounts in Home Assistant's `system-read-only` group never can.
 - **Live sync** between phones and browsers.
 - **Counters** for widgets: `sensor.chores_<person>_due`, `sensor.chores_<person>_done_today`, and household totals.
 
@@ -44,10 +45,13 @@ See [docs/android-widget.md](docs/android-widget.md).
 **Import** (admins only): gear › Import chores from a file. You'll see a preview first:
 each room in the file is matched to a Home Assistant area (or a new area, or skipped),
 and each name to a person. Chores already in a room with the same name are skipped,
-so importing the same file twice adds nothing.
+so importing the same file twice adds nothing. A file can be up to 1 MB and 2,000 chores;
+YAML aliases (`*name`) aren't supported.
 
 **Export** (anyone): gear › Download chores as CSV, or the download button on a History
 page (all check-offs, or just that room's). The chores file imports back unchanged.
+Text that a spreadsheet would run as a formula (starting with `=`, `+`, `-` or `@`) gets an
+apostrophe in front, which import takes off again.
 
 CSV columns (header row required, any order; only `room`, `chore` and how often are needed):
 
