@@ -53,12 +53,12 @@
   - Depends on: none (uses v1 history). Files: `history.py`, `websocket.py`, `frontend/homekeep-panel.js`, tests. Size: S.
 
 ### Checkpoint: Export
-- [ ] Both exports download in a desktop browser and in the Android app (else switch to the signed-URL download, see plan risks).
-- [ ] Full suite passes; CI green.
+- [x] Both exports download in a desktop browser and in the Android app (else switch to the signed-URL download, see plan risks).
+- [x] Full suite passes; CI green.
 
 ## Phase 3: Ship
 
-- [ ] **Task 6: Docs and release**
+- [x] **Task 6: Docs and release**
   - Description: README section on import/export with the CSV column reference; manifest version 1.1.0; tell Averie to publish the release.
   - Acceptance: README documents every column and the matching rules; CI green.
   - Verify: CI; read-through.
