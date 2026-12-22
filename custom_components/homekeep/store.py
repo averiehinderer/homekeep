@@ -359,6 +359,20 @@ class HomekeepData:
         await self.async_save()
         self._log(record, f"marked not done by {self._name_of(person)}" if person else "marked not done")
 
+    async def async_delete_record(self, record_id: str, day: str, *, person: str | None) -> None:
+        """Delete a check-off from history, leaving the task's schedule alone."""
+        record = await self.history.async_get(record_id, day)
+        if record is None:
+            raise ValueError("That check-off doesn't exist")
+        task = self.tasks.get(record["task_id"])
+        if task is not None and task["completed_at"] == record["completed_at"]:
+            # A finished one-off is only kept so its check-off can be undone.
+            del self.tasks[task["id"]]
+        await self.history.async_remove(record_id, day)
+        await self.async_save()
+        by = f" by {self._name_of(person)}" if person else ""
+        self._log(record, f"check-off deleted from history{by}")
+
     def _log(self, record: dict[str, Any], what: str | None = None) -> None:
         """Logbook line, so check-offs also show on HA's Activity page."""
         if "logbook" not in self.hass.config.components:

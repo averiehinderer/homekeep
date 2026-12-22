@@ -80,6 +80,10 @@ const STYLE = `
               color: inherit; cursor: pointer; }
   .undo { font: inherit; font-size: 13px; font-weight: 500; background: none; border: none; cursor: pointer;
           color: var(--primary-color); padding: 4px 8px; margin-right: -8px; }
+  .row .del { flex: none; display: grid; place-items: center; width: 44px; height: 44px; margin: -8px -12px -8px -8px;
+              padding: 0; background: none; border: none; border-radius: 50%; cursor: pointer; color: var(--secondary-text-color); }
+  .row .del:hover { color: var(--error-color); }
+  .row .del svg { width: 20px; height: 20px; }
   form.edit .lbl.fixed { width: 80px; flex: none; }
   form.edit label.line input, form.edit label.line select { flex: 1 1 0; min-width: 0; }
   form.edit label.line { flex-wrap: nowrap; }
@@ -132,6 +136,7 @@ const NO_ROOM = "_no_room";
 const ICON_DOWNLOAD = "M5,20H19V18H5M19,9H15V3H9V9H5L12,16L19,9Z";
 const ICON_CHEVRON = "M8.59,16.58L13.17,12L8.59,7.41L10,6L16,12L10,18L8.59,16.58Z";
 const ICON_PAUSE = "M14,19H18V5H14M6,19H10V5H6V19Z";
+const ICON_DELETE = "M19,4H15.5L14.5,3H9.5L8.5,4H5V6H19M6,19A2,2 0 0,0 8,21H16A2,2 0 0,0 18,19V7H6V19Z";
 const ICON_ALERT = "M13,14H11V10H13M13,18H11V16H13M1,21H23L12,2L1,21Z";
 
 const svg = (path) =>
@@ -156,6 +161,7 @@ class HomekeepPanel extends HTMLElement {
     this._completing = new Set();
     this._saving = false;
     this._confirmId = null;
+    this._confirmRecord = null; // history record waiting for a yes to delete
     this._error = null;
     this._form = newForm();
   }
@@ -211,7 +217,7 @@ class HomekeepPanel extends HTMLElement {
   async _refresh() {
     if (!this._hass) return;
     if (this._view === "room" || this._view === "edit") await this._loadTasks();
-    if (this._view === "history") await this._loadHistory(false);
+    if (this._view === "history") await this._reloadHistory();
     if (this._view === "rooms-settings") await this._loadAccounts();
     await this._load();
   }
@@ -221,7 +227,7 @@ class HomekeepPanel extends HTMLElement {
   _startPolling() {
     clearInterval(this._pollTimer);
     this._pollTimer = setInterval(() => {
-      if (document.visibilityState === "visible" && !this._saving && !this._confirmId) this._refresh();
+      if (document.visibilityState === "visible" && !this._saving && !this._confirmId && !this._confirmRecord) this._refresh();
     }, 60000);
   }
 
@@ -279,8 +285,9 @@ class HomekeepPanel extends HTMLElement {
       this.shadowRoot.addEventListener("submit", (e) => this._onSubmit(e));
       this.shadowRoot.addEventListener("input", (e) => this._onInput(e));
       this.shadowRoot.addEventListener("keydown", (e) => {
-        if (e.key === "Escape" && (this._confirmId || this._confirmDelete)) {
+        if (e.key === "Escape" && (this._confirmId || this._confirmDelete || this._confirmRecord)) {
           this._confirmId = null;
+          this._confirmRecord = null;
           this._confirmDelete = false;
           this._render();
         }
@@ -432,6 +439,52 @@ class HomekeepPanel extends HTMLElement {
     this._render();
   }
 
+  // Refresh the records on screen, including any "Show older" pages.
+  async _reloadHistory() {
+    const area = this._historyArea;
+    const want = Math.max(50, this._history?.records.length || 0);
+    const records = [];
+    let more = true;
+    try {
+      while (more && records.length < want) {
+        const last = records[records.length - 1];
+        const res = await this._hass.callWS({
+          type: "homekeep/history",
+          limit: Math.min(200, want - records.length),
+          area_id: area,
+          before: last ? [last.completed_at, last.id] : null,
+        });
+        records.push(...res.records);
+        more = res.more;
+      }
+      // Left the page, or loaded more, while this was on its way.
+      if (this._view !== "history" || this._historyArea !== area) return;
+      if ((this._history?.records.length || 0) > want) return;
+      this._history = { records, more, loading: false };
+      this._error = null;
+    } catch (err) {
+      this._error = err.message || String(err);
+    }
+    this._render();
+  }
+
+  async _deleteRecord(record) {
+    this._confirmRecord = null;
+    this._render();
+    let error = null;
+    try {
+      await this._hass.callWS({ type: "homekeep/history/delete", record_id: record.id, date: record.date });
+      if (this._history) this._history.records = this._history.records.filter((r) => r.id !== record.id);
+    } catch (err) {
+      error = err.message || String(err);
+    }
+    await this._refresh();
+    if (error) {
+      this._error = error;
+      this._render();
+    }
+  }
+
   async _onSubmit(e) {
     e.preventDefault();
     const form = e.target;
@@ -511,6 +564,12 @@ class HomekeepPanel extends HTMLElement {
     } else if (action === "undo") {
       btn.disabled = true;
       this._undo(btn.dataset.record, btn.dataset.date);
+    } else if (action === "delete-record") {
+      this._confirmRecord = this._history?.records.find((r) => r.id === btn.dataset.record) || null;
+      this._render();
+      this.shadowRoot.querySelector(".dialog [data-action=confirm-no]")?.focus();
+    } else if (action === "delete-record-yes") {
+      this._deleteRecord(this._confirmRecord);
     } else if (action === "history") {
       this._openHistory(btn.dataset.area);
     } else if (action === "more-history") {
@@ -531,6 +590,7 @@ class HomekeepPanel extends HTMLElement {
       this._complete(id);
     } else if (action === "confirm-no") {
       this._confirmId = null;
+      this._confirmRecord = null;
       this._confirmDelete = false;
       this._render();
     } else if (action === "everyone") {
@@ -985,6 +1045,8 @@ class HomekeepPanel extends HTMLElement {
             return `<div class="row">
               <div class="name">${esc(r.task_name)}<div class="sub">${esc(sub)}</div></div>
               <span class="due">${esc(timeLabel(r.completed_at))}</span>
+              ${this._canEdit ? `<button class="del" data-action="delete-record" data-record="${esc(r.id)}" title="Delete from history"
+                      aria-label="Delete ${esc(r.task_name)} from history">${svg(ICON_DELETE)}</button>` : ""}
             </div>`;
           })
           .join("");
@@ -1006,6 +1068,18 @@ class HomekeepPanel extends HTMLElement {
           <div class="actions">
             <button data-action="confirm-no">Cancel</button>
             <button class="primary danger-fill" data-action="delete-yes">Delete</button>
+          </div>
+        </div>`;
+    }
+    if (this._confirmRecord) {
+      const r = this._confirmRecord;
+      return `<div class="scrim" data-action="confirm-no"></div>
+        <div class="dialog" role="alertdialog" aria-modal="true" aria-labelledby="dlg-title">
+          <h3 id="dlg-title">Delete “${esc(r.task_name)}” from history?</h3>
+          <p>${esc(dayHeading(r.date))}, ${esc(timeLabel(r.completed_at))}. This can't be undone. The chore's next due date stays the same.</p>
+          <div class="actions">
+            <button data-action="confirm-no">Cancel</button>
+            <button class="primary danger-fill" data-action="delete-record-yes">Delete</button>
           </div>
         </div>`;
     }
