@@ -1091,8 +1091,7 @@ class HomekeepPanel extends HTMLElement {
     this._render();
     try {
       const res = await this._hass.callWS(msg);
-      // Byte-order mark so Excel reads the file as UTF-8.
-      const blob = new Blob(["\ufeff", res.csv], { type: "text/csv;charset=utf-8" });
+      const blob = new Blob([res.csv], { type: "text/csv;charset=utf-8" });
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
