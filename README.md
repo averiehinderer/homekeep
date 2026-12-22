@@ -10,7 +10,7 @@ Household chores for Home Assistant: rooms, repeating tasks, and a due list for 
   - **Fixed schedule**: every N days/weeks/months from a start date, whenever it was done.
   - **One-off**: with an optional deadline.
 - **Who**: anyone, a specific person, or **take turns** between chosen people.
-- **Home page**: your due checklist (yours plus unassigned; switch to Everyone) and today's completions, with Undo.
+- **Home page**: your due checklist (yours plus unassigned; switch to Everyone), sorted by date or grouped by room (each device remembers which), and today's completions, with Undo.
 - **Edit, pause or delete** a task by tapping it in its room. Paused tasks never come due.
 - **Import** a chore list from CSV or YAML, and **export** chores or history as CSV (see below).
 - **History** of every check-off, overall or per room, kept until you delete it, in one storage file per year. The bin button on a History page deletes one check-off without changing when the chore is next due (to put the chore back on the list, use Undo on the Home page instead). Check-offs also show in the logbook, where they stay.

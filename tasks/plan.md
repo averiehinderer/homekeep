@@ -1,47 +1,47 @@
-# Implementation Plan: Import and export
+# Implementation Plan: Sort due chores by room
 
 ## Overview
-Let a household bring an existing chore list into Chores (first use: the 126 chores transcribed from Tody, `tody_chores.csv` / `.yaml`), and get their chores and history back out as spreadsheet-friendly files. Import lives under the Chores settings (gear) screen, is admin-only, always shows a preview before changing anything, and never creates duplicates. Export produces a CSV in the same format import reads, so a list can round-trip.
+Add a Date / Room switch to the Due list on the Chores home page. Date is today's behavior: one list, most overdue first. Room puts the same chores under room headings, so you can clear one room at a time. The choice is remembered on each device.
 
-The v1 plan (Tasks 1–14, all done) is archived in `tasks/archive/`.
+Earlier plans (v1, import and export) are finished and archived in `tasks/archive/`. There is no separate spec; this plan is based on Averie's request and the current code (1.5.0).
 
 ## Architecture Decisions
-- **CSV is the interchange format.** Columns: `room, chore, assignee, currently_with, status, next_due, frequency_days, notes` (the transcribed Tody file already uses these; `frequency_days_suggested` is accepted as an alias). YAML in the transcription's `rooms: → chores:` shape is also accepted on import. No homekeep-specific JSON backup: Home Assistant backups already include `.storage/homekeep.*` for full restores.
-- **Parsing happens in Python** (`importer.py`, pure functions, no HA imports) so it can be unit-tested against the real file. The panel uploads the file's text over the websocket; nothing is written until the user confirms.
-- **Two-step API:** `homekeep/import/preview` (parse, suggest room → area and name → person matches, count duplicates and errors) then `homekeep/import/run` with the confirmed mapping. Both require an admin user, since import can create areas and add 100+ tasks.
-- **Matching:** room and person names match case- and punctuation-insensitively, then by prefix ("Kitchen/Dining" → Kitchen). Unmatched rooms can be mapped to an existing area, created as a new area, or skipped.
-- **Every imported chore is a Repeats task.** `frequency_days` becomes a natural interval (7 → 1 week, 30 → 1 month, 182 → 6 months). `Rotate (all)` becomes Take turns between the mapped people, starting with `currently_with`. Empty `next_due` → due today.
-- **Duplicates:** a chore with the same name (case-insensitive) in the same target room is skipped, so re-running an import is safe.
-- **Paused tasks are a prerequisite.** 9 of the Tody chores are paused, and Chores has no pause yet.
-- **Export downloads from the browser** (Blob + download link). Task export uses the import columns; history export is one row per check-off.
+- **Panel only, no server change.** `homekeep/home` already returns every due chore with `area_id` and `area_name`, sorted by due date then name. The panel regroups that list, so switching is instant and linked apps and widgets are unaffected.
+- **Room headings, not just a different order.** Each heading shows the room name and its number of due chores. Rows under a heading drop the room name and keep the assignee's name where it shows today.
+- **Order:** rooms A to Z, matching the Rooms grid. Inside a room, keep the server's order (most overdue first). Chores whose area was deleted go last, under "No room". Rooms with nothing due don't appear.
+- **Remembered per device** in `localStorage` (`homekeep.dueSort`), so a phone and a wall tablet can differ. Default is Date. If storage is unavailable or holds an unknown value, use Date.
+- **Works alongside Mine / Everyone.** The switch changes only the arrangement, never which chores show. It is available to view-only accounts, and to accounts with no linked person (who don't see Mine / Everyone).
+
+## Dependency Graph
+```
+homekeep/home (existing, unchanged)
+  └── Task 1: group by room + switch
+        └── Task 2: remember the choice
+              └── Task 3: README and version
+```
 
 ## Task List
-See `tasks/todo.md`.
+Details in `tasks/todo.md`.
 
-### Phase 1: Import
-- Task 1: Paused tasks
-- Task 2: Import a CSV whose rooms already match (upload → preview → import)
-- Task 3: Review room and person matches, create missing areas, YAML files
-### Checkpoint: Import the real Tody list on Averie's Home Assistant
+### Phase 1: Feature
+- Task 1: Switch the Due list between Date and Room
+- Task 2: Remember the choice on each device
+### Checkpoint: Averie reviews phone and desktop screenshots
 
-### Phase 2: Export
-- Task 4: Export chores as CSV (round-trips through import)
-- Task 5: Export history as CSV
-### Checkpoint: Exports open in a spreadsheet; downloads work in the Android app
-
-### Phase 3: Ship
-- Task 6: README, version bump, release notes
+### Phase 2: Ship
+- Task 3: README and version 1.6.0
+### Checkpoint: Released, and checked on Averie's phone
 
 ## Risks and Mitigations
 | Risk | Impact | Mitigation |
 |------|--------|------------|
-| Blob downloads may not work inside the Android app's WebView | Med | Check at the Phase 2 checkpoint. Fallback: an authenticated HTTP download view using HA's signed paths, which the app hands to Android's downloader. |
-| A bad file half-imports | Med | Preview validates every row first; run re-validates and writes all tasks in one save, or none. |
-| Room names don't match areas (e.g. "General Jamie", "Averie Office") | Low | Mapping step with create-area and skip options; nothing imports until every room is mapped or skipped. |
-| Frequencies in the Tody file are guesses | Low | Imported chores are editable (Task 11 of v1); the preview shows each interval. |
-| Large uploads over the websocket | Low | Cap file size at 1 MB (the Tody file is ~10 KB). |
+| Two switches plus the "Due" heading don't fit on a narrow phone | Med | Let the heading row wrap; check at 360 px wide. |
+| The page redraws after each check-off and live update, which could reset the switch | Low | Keep the choice in panel state, separate from loaded data; check it survives a check-off and a refresh. |
+| The repo has no automated tests for the panel, so CI won't catch a regression here | Low | Drive the real panel file in a browser with sample data for each acceptance point. Adding a JavaScript test setup is out of scope. |
+
+## Out of Scope
+- Sorting Completed today, room pages or History.
+- A link that opens straight into Room order (such as `/homekeep?sort=room`).
 
 ## Open Questions
-- Should the 9 paused Tody chores import paused (plan default), or be skipped?
-- Export for everyone, or admins only? Plan default: anyone can export; only admins can import.
-- Averie may have edited the CSV on the Mac (`~/www/homekeep/data/`). Import works from whichever file is uploaded, so no change needed; just use that copy.
+None block the work. Defaults that are easy to change on review: rooms A to Z (instead of the room with the most overdue chore first), and the choice saved per device (instead of per account).
