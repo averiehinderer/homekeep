@@ -19,11 +19,10 @@ from homeassistant.helpers.storage import Store
 
 from .const import DOMAIN, NO_ROOM, SIGNAL_UPDATED
 from .history import History
-from .schedule import Recurrence, first_due, next_due_after_completion, parse_date
+from .schedule import MAX_NAME_LENGTH, Recurrence, first_due, next_due_after_completion, parse_date
 
 STORAGE_KEY = f"{DOMAIN}.tasks"
 STORAGE_VERSION = 1
-MAX_NAME_LENGTH = 100
 
 
 class HomekeepData:

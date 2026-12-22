@@ -22,6 +22,7 @@ Unit = Literal["days", "weeks", "months"]
 TASK_TYPES: tuple[str, ...] = ("standard", "fixed", "once")
 UNITS: tuple[str, ...] = ("days", "weeks", "months")
 MAX_EVERY = 3650
+MAX_NAME_LENGTH = 100
 
 
 @dataclass(frozen=True)

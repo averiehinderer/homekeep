@@ -289,10 +289,11 @@ async def ws_task_undo(
 # Import
 
 
-def _import_plan(hass: HomeAssistant, msg: dict[str, Any]):
+async def _async_import_plan(hass: HomeAssistant, msg: dict[str, Any]):
     """Parse the file and plan the import with the given (or suggested) matches."""
     data = _data(hass)
-    chores = importer.parse(msg["text"])
+    # A big file takes seconds to read; don't hold up the rest of Home Assistant.
+    chores = await hass.async_add_executor_job(importer.parse, msg["text"])
     if not chores:
         raise ValueError("The file has no chores in it")
     areas = {r["area_id"]: r["name"] for r in data.rooms()}
@@ -335,12 +336,12 @@ IMPORT_SCHEMA = {
 
 @websocket_api.websocket_command({vol.Required("type"): "homekeep/import/preview", **IMPORT_SCHEMA})
 @websocket_api.require_admin
-@callback
-def ws_import_preview(
+@websocket_api.async_response
+async def ws_import_preview(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
 ) -> None:
     try:
-        _, summary = _import_plan(hass, msg)
+        _, summary = await _async_import_plan(hass, msg)
     except ValueError as err:
         connection.send_error(msg["id"], websocket_api.ERR_INVALID_FORMAT, str(err))
         return
@@ -354,7 +355,7 @@ async def ws_import_run(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
 ) -> None:
     try:
-        plan, summary = _import_plan(hass, msg)
+        plan, summary = await _async_import_plan(hass, msg)
         summary["added"] = await _data(hass).async_import(plan.tasks, plan.create_areas)
     except ValueError as err:
         connection.send_error(msg["id"], websocket_api.ERR_INVALID_FORMAT, str(err))

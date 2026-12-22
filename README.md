@@ -44,10 +44,13 @@ See [docs/android-widget.md](docs/android-widget.md).
 **Import** (admins only): gear › Import chores from a file. You'll see a preview first:
 each room in the file is matched to a Home Assistant area (or a new area, or skipped),
 and each name to a person. Chores already in a room with the same name are skipped,
-so importing the same file twice adds nothing.
+so importing the same file twice adds nothing. A file can be up to 1 MB and 2,000 chores;
+YAML aliases (`*name`) aren't supported.
 
 **Export** (anyone): gear › Download chores as CSV, or the download button on a History
 page (all check-offs, or just that room's). The chores file imports back unchanged.
+Text that a spreadsheet would run as a formula (starting with `=`, `+`, `-` or `@`) gets an
+apostrophe in front, which import takes off again.
 
 CSV columns (header row required, any order; only `room`, `chore` and how often are needed):
 

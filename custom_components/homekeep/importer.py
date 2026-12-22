@@ -19,16 +19,42 @@ from __future__ import annotations
 
 import csv
 import io
+import re
+from collections import Counter
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, datetime
 from typing import Any
 
 import yaml
 
-from .schedule import Recurrence, first_due
+from .schedule import MAX_NAME_LENGTH, Recurrence, first_due
 
 ANYONE = {"", "anyone", "none", "unassigned"}
 ROTATE = {"rotate", "rotate (all)", "take turns", "rotation"}
+MAX_CHORES = 2000
+
+# A spreadsheet runs a cell that starts with one of these as a formula, so
+# export puts an apostrophe in front and import takes it off again. Cells that
+# already start with apostrophes get one more, so nothing is lost on the way.
+_FORMULA = re.compile(r"'*[=+\-@\t\r\n＝＋－＠]")
+_ESCAPED = re.compile(r"'+[=+\-@\t\r\n＝＋－＠]")
+
+
+def _escape_cell(value: Any) -> Any:
+    return f"'{value}" if isinstance(value, str) and _FORMULA.match(value) else value
+
+
+def _unescape_cell(value: str) -> str:
+    return value[1:] if _ESCAPED.match(value) else value
+
+
+class _Loader(yaml.SafeLoader):
+    """SafeLoader without aliases: a tiny file can use them to expand into gigabytes."""
+
+    def compose_node(self, parent: Any, index: Any) -> Any:
+        if self.check_event(yaml.AliasEvent):
+            raise ValueError("YAML aliases (*name) aren't supported in chore files")
+        return super().compose_node(parent, index)
 
 
 @dataclass
@@ -55,7 +81,7 @@ def _norm(s: Any) -> str:
 def _parse_days(raw: Any, where: str) -> int:
     try:
         days = int(float(str(raw).strip()))
-    except ValueError as err:
+    except (ValueError, OverflowError) as err:
         raise ValueError(f"{where}: frequency must be a number of days, got {raw!r}") from err
     if days < 1:
         raise ValueError(f"{where}: frequency must be at least 1 day")
@@ -65,6 +91,8 @@ def _parse_days(raw: Any, where: str) -> int:
 def _parse_due(raw: Any, where: str) -> date | None:
     if raw in (None, ""):
         return None
+    if isinstance(raw, datetime):  # YAML reads "2026-12-21 10:00:00" as one
+        return raw.date()
     if isinstance(raw, date):
         return raw
     try:
@@ -114,12 +142,28 @@ def parse(text: str) -> list[Chore]:
     """Parse CSV or YAML text into chores. Raises ValueError with the row."""
     text = text.lstrip("\ufeff")
     first = next((line for line in text.splitlines() if line.strip() and not line.lstrip().startswith("#")), "")
-    if first.strip().startswith("rooms:"):
-        return _parse_yaml(text)
-    return _parse_csv(text)
+    chores = _parse_yaml(text) if first.strip().startswith("rooms:") else _parse_csv(text)
+    if len(chores) > MAX_CHORES:
+        raise ValueError(f"The file has {len(chores)} chores; {MAX_CHORES} at most can be imported at once")
+    return chores
+
+
+def _check_names(room: str, name: str, where: str) -> None:
+    if not name or not room:
+        raise ValueError(f"{where}: needs both a room and a chore name")
+    for what, value in (("room", room), ("chore", name)):
+        if len(value) > MAX_NAME_LENGTH:
+            raise ValueError(f"{where[:80]}: {what} name is longer than {MAX_NAME_LENGTH} characters")
 
 
 def _parse_csv(text: str) -> list[Chore]:
+    try:
+        return _read_csv(text)
+    except csv.Error as err:
+        raise ValueError(f"Couldn't read the CSV: {err}") from err
+
+
+def _read_csv(text: str) -> list[Chore]:
     reader = csv.DictReader(io.StringIO(text))
     if not reader.fieldnames:
         raise ValueError("The file is empty")
@@ -128,7 +172,7 @@ def _parse_csv(text: str) -> list[Chore]:
     def col(row: dict[str, str], *names: str) -> str:
         for n in names:
             if n in cols:
-                return row.get(cols[n]) or ""
+                return _unescape_cell(row.get(cols[n]) or "")
         return ""
 
     if "room" not in cols or not ({"chore", "name"} & cols.keys()):
@@ -140,8 +184,7 @@ def _parse_csv(text: str) -> list[Chore]:
         if not name and not room:
             continue
         where = f"Line {i} ({name or '?'})"
-        if not name or not room:
-            raise ValueError(f"{where}: needs both a room and a chore name")
+        _check_names(room, name, where)
         status = _norm(col(row, "status")).casefold()
         chores.append(
             Chore(
@@ -162,19 +205,30 @@ def _parse_csv(text: str) -> list[Chore]:
     return chores
 
 
+def _dicts(raw: Any, where: str) -> list[dict[str, Any]]:
+    if raw is None:
+        return []
+    if not isinstance(raw, list) or not all(isinstance(x, dict) for x in raw):
+        raise ValueError(f"{where} must be a list of entries")
+    return raw
+
+
 def _parse_yaml(text: str) -> list[Chore]:
     try:
-        data = yaml.safe_load(text)
+        data = yaml.load(text, Loader=_Loader)  # noqa: S506 - a SafeLoader
     except yaml.YAMLError as err:
         raise ValueError(f"Couldn't read the YAML: {err}") from err
+    except RecursionError as err:
+        raise ValueError("Couldn't read the YAML: it's nested too deeply") from err
+    if not isinstance(data, dict):
+        raise ValueError("Couldn't read the YAML: it should start with a rooms: list")
     chores = []
-    for room in (data or {}).get("rooms") or []:
+    for room in _dicts(data.get("rooms"), "rooms"):
         room_name = _norm(room.get("name"))
-        for c in room.get("chores") or []:
+        for c in _dicts(room.get("chores"), f"{room_name or '?'} / chores"):
             name = _norm(c.get("name"))
             where = f"{room_name} / {name or '?'}"
-            if not room_name or not name:
-                raise ValueError(f"{where}: needs both a room and a chore name")
+            _check_names(room_name, name, where)
             chores.append(
                 Chore(
                     room=room_name,
@@ -255,13 +309,12 @@ def matches(
         {"name": name, "count": n, "match": suggest(name, areas) or CREATE}
         for name, n in _count([c.room for c in chores])
     ]
-    names = _people_names(chores)
+    counts: Counter[str] = Counter()
+    for c in chores:
+        counts.update({c.current, *c.rotation} if c.assignee == "rotate" else {c.assignee})
     persons = [
-        {"name": name,
-         "count": sum(1 for c in chores if name == c.assignee
-                      or (c.assignee == "rotate" and name in (c.current, *c.rotation))),
-         "match": suggest(name, people) or ""}
-        for name in names
+        {"name": name, "count": counts[name], "match": suggest(name, people) or ""}
+        for name in _people_names(chores)
     ]
     return rooms, persons
 
@@ -291,6 +344,9 @@ def plan(
     existing: (area id, casefolded name) of open tasks, to skip duplicates.
     New areas are keyed "create:<room name>" until they exist.
     """
+    for name, person in people_map.items():
+        if person and person not in known_people:
+            raise ValueError(f"Unknown person for {name}: {person}")
     tasks: list[dict[str, Any]] = []
     create: dict[str, None] = {}
     seen = set(existing)
@@ -320,6 +376,10 @@ def plan(
             recurrence = {"type": c.type, "every": every, "unit": unit}
             if c.anchor:
                 recurrence["anchor"] = c.anchor.isoformat()
+        try:
+            rec = Recurrence.from_dict(recurrence)
+        except ValueError as err:
+            raise ValueError(f"{c.room} / {c.name}: {err}") from err
         members = [people_map[n] for n in c.rotation if people_map.get(n)]
         if c.assignee == "rotate" and known_people:
             current = people_map.get(c.current or "") or None
@@ -333,7 +393,7 @@ def plan(
         elif c.paused:
             due = None
         elif c.type == "fixed":
-            due = first_due(Recurrence.from_dict(recurrence), today)
+            due = first_due(rec, today)
         else:
             due = today
         tasks.append(
@@ -399,7 +459,7 @@ def export_tasks(tasks: list[dict[str, Any]], areas: dict[str, str], people: dic
             }
         )
     rows.sort(key=lambda r: (r["room"].casefold(), r["chore"].casefold()))
-    writer.writerows(rows)
+    writer.writerows({k: _escape_cell(v) for k, v in r.items()} for r in rows)
     return out.getvalue()
 
 
@@ -417,9 +477,9 @@ def export_history(records: list[dict[str, Any]], to_local: Any) -> str:
             {
                 "date": r.get("date") or when.date().isoformat(),
                 "time": when.strftime("%H:%M"),
-                "chore": r.get("task_name") or "",
-                "room": r.get("area_name") or "",
-                "person": r.get("person_name") or "",
+                "chore": _escape_cell(r.get("task_name") or ""),
+                "room": _escape_cell(r.get("area_name") or ""),
+                "person": _escape_cell(r.get("person_name") or ""),
             }
         )
     return out.getvalue()
