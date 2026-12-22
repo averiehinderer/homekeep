@@ -113,6 +113,14 @@ const STYLE = `
   .import-done h3 { margin: 0 0 8px; font-size: 18px; font-weight: 500; }
   .import-done p { margin: 0 0 16px; color: var(--secondary-text-color); }
   .h2row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .due-head { flex-wrap: wrap; min-height: 32px; margin-bottom: 8px; }
+  .due-head h2 { margin: 0 4px; }
+  .due-head .switches { display: flex; flex-wrap: wrap; gap: 8px; }
+  .row .sub:empty { display: none; }
+  .group { margin: 0; padding: 10px 16px; font-size: 14px; font-weight: 500; color: var(--primary-text-color);
+           background: var(--secondary-background-color); border-top: 1px solid var(--divider-color); }
+  .group:first-child { border-top: none; }
+  .group .count { color: var(--secondary-text-color); font-weight: 400; }
   .seg.small button { min-height: 30px; font-size: 13px; padding: 0 10px; }
   .row.check { cursor: pointer; }
   .row.busy { opacity: 0.5; }
@@ -133,6 +141,7 @@ const ICON_HISTORY = "M13.5,8H12V13L16.28,15.54L17,14.33L13.5,12.25V8M13,3A9,9 0
 const ICON_MENU = "M3,6H21V8H3V6M3,11H21V13H3V11M3,16H21V18H3V16Z";
 
 const NO_ROOM = "_no_room";
+const DUE_SORT_KEY = "homekeep.dueSort";
 const ICON_DOWNLOAD = "M5,20H19V18H5M19,9H15V3H9V9H5L12,16L19,9Z";
 const ICON_CHEVRON = "M8.59,16.58L13.17,12L8.59,7.41L10,6L16,12L10,18L8.59,16.58Z";
 const ICON_PAUSE = "M14,19H18V5H14M6,19H10V5H6V19Z";
@@ -158,6 +167,7 @@ class HomekeepPanel extends HTMLElement {
     this._me = null;
     this._canEdit = true; // false for view-only accounts; the server enforces it
     this._everyone = false;
+    this._dueSort = loadDueSort(); // "date" | "room"
     this._completing = new Set();
     this._saving = false;
     this._confirmId = null;
@@ -596,6 +606,11 @@ class HomekeepPanel extends HTMLElement {
     } else if (action === "everyone") {
       this._everyone = btn.dataset.value === "1";
       this._load();
+    } else if (action === "due-sort") {
+      this._dueSort = btn.dataset.value;
+      saveDueSort(this._dueSort);
+      this._render();
+      this.shadowRoot.querySelector("[data-action=due-sort].on")?.focus();
     } else if (action === "type") {
       this._form.type = btn.dataset.type;
       this._render();
@@ -782,16 +797,31 @@ class HomekeepPanel extends HTMLElement {
     return `<div class="seg small" role="radiogroup" aria-label="Whose tasks">${b("0", "Mine")}${b("1", "Everyone")}</div>`;
   }
 
+  _sortToggle() {
+    const b = (val, label) =>
+      `<button type="button" role="radio" aria-checked="${this._dueSort === val}"
+               class="${this._dueSort === val ? "on" : ""}" data-action="due-sort" data-value="${val}">${label}</button>`;
+    return `<div class="seg small" role="radiogroup" aria-label="Sort due chores by">${b("date", "Date")}${b("room", "Room")}</div>`;
+  }
+
+  _dueRows(due) {
+    const who = (t) => (t.assignee && t.assignee !== this._me ? this._personName(t.assignee) : "");
+    if (this._dueSort !== "room") {
+      return due.map((t) => this._checkRow(t, `${t.area_name || ""}${who(t) ? ` · ${who(t)}` : ""}`)).join("");
+    }
+    return groupByRoom(due)
+      .map(
+        (g) => `<h3 class="group">${esc(g.name)} <span class="count">· ${g.tasks.length}</span></h3>
+          ${g.tasks.map((t) => this._checkRow(t, who(t))).join("")}`
+      )
+      .join("");
+  }
+
   _home() {
     if (!this._rooms || !this._homeData) return `<div class="empty">Loading…</div>`;
     const h = this._homeData;
     const due = h.due.length
-      ? h.due
-          .map((t) => {
-            const who = t.assignee && t.assignee !== this._me ? ` · ${this._personName(t.assignee)}` : "";
-            return this._checkRow(t, `${t.area_name || ""}${who}`);
-          })
-          .join("")
+      ? this._dueRows(h.due)
       : `<div class="empty">Nothing due. Nice work.</div>`;
     const doneRows = h.completed_today
       .map(
@@ -826,10 +856,11 @@ class HomekeepPanel extends HTMLElement {
 
     return `${this._viewOnlyHint()}<div class="columns">
         <section>
-          <div class="h2row"><h2>Due · ${h.due.length}</h2>${this._me ? this._mineToggle() : ""}</div>
+          <div class="h2row due-head"><h2>Due · ${h.due.length}</h2>
+            <div class="switches">${this._sortToggle()}${this._me ? this._mineToggle() : ""}</div></div>
           <div class="card">${due}</div>
         </section>
-        <section><h2>Completed today · ${h.completed_today.length}</h2><div class="card">${completed}</div></section>
+        <section><div class="h2row due-head"><h2>Completed today · ${h.completed_today.length}</h2></div><div class="card">${completed}</div></section>
       </div>
       <h2>Rooms</h2>${roomGrid}`;
   }
@@ -1389,6 +1420,37 @@ function scheduleLabel(rec) {
   if (rec.type === "standard") return everyText(rec);
   const start = new Date(`${rec.anchor}T00:00`).toLocaleDateString(undefined, { month: "short", day: "numeric" });
   return `${everyText(rec)}, fixed from ${start}`;
+}
+
+// Rooms A to Z, chores without a room last. Inside a room the order is kept.
+function groupByRoom(tasks) {
+  const groups = new Map();
+  for (const t of tasks) {
+    const key = t.area_name ? t.area_id : NO_ROOM;
+    if (!groups.has(key)) groups.set(key, { key, name: t.area_name || "No room", tasks: [] });
+    groups.get(key).tasks.push(t);
+  }
+  return [...groups.values()].sort(
+    (a, b) => (a.key === NO_ROOM) - (b.key === NO_ROOM) || a.name.localeCompare(b.name)
+  );
+}
+
+// How the Due list is sorted is remembered on each device. Storage can be
+// blocked, in which case the choice lasts until the page is closed.
+function loadDueSort() {
+  try {
+    return localStorage.getItem(DUE_SORT_KEY) === "room" ? "room" : "date";
+  } catch (_) {
+    return "date";
+  }
+}
+
+function saveDueSort(value) {
+  try {
+    localStorage.setItem(DUE_SORT_KEY, value);
+  } catch (_) {
+    // not remembered
+  }
 }
 
 function dueLabel(due) {
