@@ -16,8 +16,10 @@ from homeassistant.util import dt as dt_util
 
 from . import importer
 from .const import DOMAIN, SIGNAL_UPDATED
+from .store import ANY_DUE, TaskChanged
 
 MAX_IMPORT_CHARS = 1_000_000
+ERR_CHANGED = "changed"
 
 
 def _data(hass: HomeAssistant):
@@ -181,7 +183,14 @@ async def ws_home(
 
 
 @websocket_api.websocket_command(
-    {vol.Required("type"): "homekeep/task/complete", vol.Required("task_id"): str}
+    {
+        vol.Required("type"): "homekeep/task/complete",
+        vol.Required("task_id"): str,
+        # For linked apps; see "Linked apps" in the README.
+        vol.Optional("person"): str,
+        vol.Optional("if_due"): vol.Any(str, None),
+        vol.Optional("done_at"): str,
+    }
 )
 @_require_edit
 @websocket_api.async_response
@@ -190,10 +199,33 @@ async def ws_task_complete(
 ) -> None:
     data = _data(hass)
     user_id = _user_id(connection)
+    person = data.person_for_user(user_id)
+    if "person" in msg:
+        # A person's own login speaks only for them; an app's login has no person.
+        if person not in (None, msg["person"]):
+            raise Unauthorized
+        person = msg["person"]
+        if person not in [p["entity_id"] for p in data.people()]:
+            connection.send_error(
+                msg["id"], websocket_api.ERR_INVALID_FORMAT, f"Unknown person: {person}"
+            )
+            return
+    try:
+        done_at = data.parse_done_at(msg["done_at"]) if "done_at" in msg else None
+    except ValueError as err:
+        connection.send_error(msg["id"], websocket_api.ERR_INVALID_FORMAT, str(err))
+        return
     try:
         record = await data.async_complete_task(
-            msg["task_id"], user_id=user_id, person=data.person_for_user(user_id)
+            msg["task_id"],
+            user_id=user_id,
+            person=person,
+            if_due=msg.get("if_due", ANY_DUE),
+            done_at=done_at,
         )
+    except TaskChanged as err:
+        connection.send_error(msg["id"], ERR_CHANGED, str(err))
+        return
     except ValueError as err:
         connection.send_error(msg["id"], websocket_api.ERR_NOT_FOUND, str(err))
         return

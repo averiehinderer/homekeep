@@ -6,7 +6,7 @@ so saving tasks never rewrites history.
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime, timedelta
 from typing import Any
 
 from homeassistant.util import dt as dt_util
@@ -25,6 +25,12 @@ from .schedule import MAX_NAME_LENGTH, Recurrence, first_due, next_due_after_com
 
 STORAGE_KEY = f"{DOMAIN}.tasks"
 STORAGE_VERSION = 1
+ANY_DUE: Any = object()  # the caller didn't say which due date it saw
+CLOCK_SKEW = timedelta(minutes=5)
+
+
+class TaskChanged(ValueError):
+    """The chore is no longer as the caller last saw it."""
 
 
 class HomekeepData:
@@ -253,17 +259,48 @@ class HomekeepData:
         ]
         return sorted(due, key=lambda t: (t["due"] or today, t["name"].casefold()))
 
-    async def async_complete_task(
-        self, task_id: str, *, user_id: str | None, person: str | None
-    ) -> dict[str, Any]:
-        """Check a task off: record it in history and move its schedule on."""
-        task = self.tasks.get(task_id)
-        if task is None or task["completed_at"] is not None:
-            raise ValueError("That task doesn't exist or is already finished")
-        if task["paused"]:
-            raise ValueError("That task is paused")
+    def parse_done_at(self, raw: str) -> datetime:
+        """When a chore was really done: yesterday or today, in UTC."""
+        done = dt_util.parse_datetime(raw)
+        if done is None or done.tzinfo is None:
+            raise ValueError("done_at must be a date and time with a time zone")
         now = dt_util.now()
-        done_on = now.date()
+        if done > now + CLOCK_SKEW:
+            raise ValueError("done_at is in the future")
+        if dt_util.as_local(done).date() < now.date() - timedelta(days=1):
+            raise ValueError("done_at can't be before yesterday")
+        return dt_util.as_utc(min(done, now))
+
+    async def async_complete_task(
+        self,
+        task_id: str,
+        *,
+        user_id: str | None,
+        person: str | None,
+        if_due: str | None = ANY_DUE,
+        done_at: datetime | None = None,
+    ) -> dict[str, Any]:
+        """Check a task off: record it in history and move its schedule on.
+
+        With `if_due` (the due date the caller saw, None for no deadline) or
+        `done_at`, a task that has moved on since raises TaskChanged, so
+        sending the same check-off again never counts twice.
+        """
+        task = self.tasks.get(task_id)
+        problem = None
+        if task is None or task["completed_at"] is not None:
+            problem = "That task doesn't exist or is already finished"
+        elif task["paused"]:
+            problem = "That task is paused"
+        if problem:
+            raise ValueError(problem) if if_due is ANY_DUE else TaskChanged(problem)
+        if if_due is not ANY_DUE and task["due"] != if_due:
+            raise TaskChanged("That task's due date has changed")
+        last = task["last_completed"]
+        if done_at and last and done_at <= dt_util.parse_datetime(last):
+            raise TaskChanged("That task has been checked off since")
+        done_at = done_at or dt_util.utcnow()
+        done_on = dt_util.as_local(done_at).date()
         rec = Recurrence.from_dict(task["recurrence"])
         due = parse_date(task["due"]) if task["due"] else None
         next_due = next_due_after_completion(rec, done_on, due)
@@ -277,7 +314,7 @@ class HomekeepData:
             "person": person,
             "person_name": self._name_of(person),
             "area_name": self._area_name(task["area_id"]),
-            "completed_at": dt_util.utcnow().isoformat(),
+            "completed_at": done_at.isoformat(),
             "date": done_on.isoformat(),
             # Enough to put the task back exactly as it was if this is undone.
             "was_due": task["due"],
