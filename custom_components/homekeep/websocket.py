@@ -51,6 +51,7 @@ def async_register(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_people)
     websocket_api.async_register_command(hass, ws_subscribe)
     websocket_api.async_register_command(hass, ws_history)
+    websocket_api.async_register_command(hass, ws_history_delete)
     websocket_api.async_register_command(hass, ws_task_update)
     websocket_api.async_register_command(hass, ws_task_delete)
     websocket_api.async_register_command(hass, ws_task_undo)
@@ -271,6 +272,29 @@ async def ws_history(
     names = _area_names(hass)
     records = [{**r, "area_name": names.get(r["area_id"], r.get("area_name"))} for r in records]
     connection.send_result(msg["id"], {"records": records, "more": more})
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "homekeep/history/delete",
+        vol.Required("record_id"): str,
+        vol.Required("date"): str,
+    }
+)
+@_require_edit
+@websocket_api.async_response
+async def ws_history_delete(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    data = _data(hass)
+    try:
+        await data.async_delete_record(
+            msg["record_id"], msg["date"], person=data.person_for_user(_user_id(connection))
+        )
+    except ValueError as err:
+        connection.send_error(msg["id"], websocket_api.ERR_NOT_FOUND, str(err))
+        return
+    connection.send_result(msg["id"])
 
 
 @websocket_api.websocket_command(

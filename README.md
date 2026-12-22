@@ -13,7 +13,7 @@ Household chores for Home Assistant: rooms, repeating tasks, and a due list for 
 - **Home page**: your due checklist (yours plus unassigned; switch to Everyone) and today's completions, with Undo.
 - **Edit, pause or delete** a task by tapping it in its room. Paused tasks never come due.
 - **Import** a chore list from CSV or YAML, and **export** chores or history as CSV (see below).
-- **History** of every check-off, overall or per room, kept permanently in one storage file per year. Check-offs also show in the logbook.
+- **History** of every check-off, overall or per room, kept until you delete it, in one storage file per year. The bin button on a History page deletes one check-off without changing when the chore is next due (to put the chore back on the list, use Undo on the Home page instead). Check-offs also show in the logbook, where they stay.
 - **View-only accounts**: an admin can untick an account under gear › Who can change chores, for example for a guest or wall tablet. It can still look and export. New accounts can change chores until you untick them; accounts in Home Assistant's `system-read-only` group never can.
 - **Live sync** between phones and browsers.
 - **Counters** for widgets: `sensor.chores_<person>_due`, `sensor.chores_<person>_done_today`, and household totals.
