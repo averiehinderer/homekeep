@@ -7,7 +7,6 @@ from typing import Any
 
 import voluptuous as vol
 
-from homeassistant.auth.permissions.const import POLICY_CONTROL
 from homeassistant.components import websocket_api
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import Unauthorized
@@ -25,20 +24,14 @@ def _data(hass: HomeAssistant):
     return hass.data[DOMAIN]["data"]
 
 
-def _can_edit(connection: websocket_api.ActiveConnection) -> bool:
-    """False for read-only accounts: those that may look at entities but not control them."""
-    user = connection.user
-    return user is not None and user.permissions.access_all_entities(POLICY_CONTROL)
-
-
 def _require_edit(func):
-    """Refuse a command that changes something when the account is read-only."""
+    """Refuse a command that changes something when the account is view-only."""
 
     @wraps(func)
     def with_edit(
         hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
     ) -> None:
-        if not _can_edit(connection):
+        if not _data(hass).can_edit(connection.user):
             raise Unauthorized
         func(hass, connection, msg)
 
@@ -63,6 +56,8 @@ def async_register(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_import_run)
     websocket_api.async_register_command(hass, ws_export_tasks)
     websocket_api.async_register_command(hass, ws_export_history)
+    websocket_api.async_register_command(hass, ws_accounts_list)
+    websocket_api.async_register_command(hass, ws_accounts_set)
 
 
 @websocket_api.websocket_command({vol.Required("type"): "homekeep/rooms/list"})
@@ -151,7 +146,7 @@ def ws_people(
         {
             "people": data.people(),
             "me": data.person_for_user(_user_id(connection)),
-            "can_edit": _can_edit(connection),
+            "can_edit": data.can_edit(connection.user),
         },
     )
 
@@ -318,6 +313,39 @@ async def ws_task_undo(
         connection.send_error(msg["id"], websocket_api.ERR_NOT_FOUND, str(err))
         return
     connection.send_result(msg["id"])
+
+
+# Which accounts may change chores (admins only)
+
+
+@websocket_api.websocket_command({vol.Required("type"): "homekeep/accounts/list"})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_accounts_list(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    connection.send_result(msg["id"], {"accounts": await _data(hass).async_accounts()})
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "homekeep/accounts/set",
+        vol.Required("user_id"): str,
+        vol.Required("can_edit"): bool,
+    }
+)
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_accounts_set(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    data = _data(hass)
+    try:
+        await data.async_set_can_edit(msg["user_id"], msg["can_edit"])
+    except ValueError as err:
+        connection.send_error(msg["id"], websocket_api.ERR_INVALID_FORMAT, str(err))
+        return
+    connection.send_result(msg["id"], {"accounts": await data.async_accounts()})
 
 
 # Import

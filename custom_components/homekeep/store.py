@@ -12,6 +12,8 @@ from typing import Any
 from homeassistant.util import dt as dt_util
 from homeassistant.util.ulid import ulid_now
 
+from homeassistant.auth.models import User
+from homeassistant.auth.permissions.const import POLICY_CONTROL
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers.dispatcher import async_dispatcher_send
@@ -35,6 +37,8 @@ class HomekeepData:
         # Every area seen so far. Areas created later are not in this set,
         # so they start out hidden until someone turns them on.
         self.known_rooms: set[str] = set()
+        # Home Assistant user ids an admin has limited to looking.
+        self.view_only_users: set[str] = set()
         self.tasks: dict[str, dict[str, Any]] = {}
         self.history = History(hass)
 
@@ -49,6 +53,7 @@ class HomekeepData:
             return
         self.enabled_rooms = list(data.get("enabled_rooms", []))
         self.known_rooms = set(data.get("known_rooms", []))
+        self.view_only_users = set(data.get("view_only_users", []))
         self.tasks = {t["id"]: _upgrade_task(t) for t in data.get("tasks", [])}
 
     async def async_save(self) -> None:
@@ -56,6 +61,7 @@ class HomekeepData:
             {
                 "enabled_rooms": self.enabled_rooms,
                 "known_rooms": sorted(self.known_rooms),
+                "view_only_users": sorted(self.view_only_users),
                 "tasks": list(self.tasks.values()),
             }
         )
@@ -86,6 +92,52 @@ class HomekeepData:
             raise ValueError(f"Unknown areas: {', '.join(sorted(unknown))}")
         self.enabled_rooms = sorted(set(area_ids))
         self.known_rooms |= existing
+        await self.async_save()
+
+    # Who may change chores
+
+    def can_edit(self, user: User | None) -> bool:
+        """Admins always can. Others can unless an admin made them view-only here,
+        or Home Assistant only lets them look at entities, not control them."""
+        if user is None:
+            return False
+        if user.is_admin:
+            return True
+        return user.id not in self.view_only_users and user.permissions.access_all_entities(
+            POLICY_CONTROL
+        )
+
+    async def async_accounts(self) -> list[dict[str, Any]]:
+        """Logins people use, for the settings page."""
+        users = [
+            u for u in await self.hass.auth.async_get_users() if u.is_active and not u.system_generated
+        ]
+        accounts = [
+            {
+                "user_id": u.id,
+                "name": u.name or "Unnamed account",
+                "can_edit": self.can_edit(u),
+                "is_admin": u.is_admin,
+                # Read-only in Home Assistant itself, so it can't be allowed here.
+                "read_only": not u.is_admin
+                and not u.permissions.access_all_entities(POLICY_CONTROL),
+            }
+            for u in users
+        ]
+        return sorted(accounts, key=lambda a: (a["name"].casefold(), a["user_id"]))
+
+    async def async_set_can_edit(self, user_id: str, can_edit: bool) -> None:
+        users = {u.id: u for u in await self.hass.auth.async_get_users()}
+        user = users.get(user_id)
+        if user is None or user.system_generated:
+            raise ValueError("That account doesn't exist")
+        if user.is_admin:
+            raise ValueError("Administrators can always change chores")
+        if can_edit:
+            self.view_only_users.discard(user_id)
+        else:
+            self.view_only_users.add(user_id)
+        self.view_only_users &= users.keys()  # forget deleted accounts
         await self.async_save()
 
     # Tasks

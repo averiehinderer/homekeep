@@ -148,9 +148,10 @@ class HomekeepPanel extends HTMLElement {
     this._people = [];
     this._history = null; // { records, more, loading }
     this._historyArea = null;
+    this._accounts = null; // admins only, loaded with the settings page
     this._backTo = "home";
     this._me = null;
-    this._canEdit = true; // false for read-only accounts; the server enforces it
+    this._canEdit = true; // false for view-only accounts; the server enforces it
     this._everyone = false;
     this._completing = new Set();
     this._saving = false;
@@ -211,6 +212,7 @@ class HomekeepPanel extends HTMLElement {
     if (!this._hass) return;
     if (this._view === "room" || this._view === "edit") await this._loadTasks();
     if (this._view === "history") await this._loadHistory(false);
+    if (this._view === "rooms-settings") await this._loadAccounts();
     await this._load();
   }
 
@@ -302,6 +304,30 @@ class HomekeepPanel extends HTMLElement {
       this._homeData = home;
       this._error = null;
     } catch (err) {
+      this._error = err.message || String(err);
+    }
+    this._render();
+  }
+
+  async _loadAccounts() {
+    if (!this._hass?.user?.is_admin) return;
+    try {
+      this._accounts = (await this._hass.callWS({ type: "homekeep/accounts/list" })).accounts;
+    } catch (err) {
+      this._error = err.message || String(err);
+    }
+    this._render();
+  }
+
+  async _setCanEdit(userId, canEdit) {
+    // Optimistic update so the checkbox doesn't flicker.
+    this._accounts = this._accounts.map((a) => (a.user_id === userId ? { ...a, can_edit: canEdit } : a));
+    try {
+      const res = await this._hass.callWS({ type: "homekeep/accounts/set", user_id: userId, can_edit: canEdit });
+      this._accounts = res.accounts;
+      this._error = null;
+    } catch (err) {
+      await this._loadAccounts();
       this._error = err.message || String(err);
     }
     this._render();
@@ -451,6 +477,7 @@ class HomekeepPanel extends HTMLElement {
     } else if (action === "settings") {
       this._view = "rooms-settings";
       this._render();
+      this._loadAccounts();
     } else if (action === "back" && this._view === "history" && this._backTo === "room") {
       this._view = "room";
       this._history = null;
@@ -541,6 +568,11 @@ class HomekeepPanel extends HTMLElement {
       if (mapRoom) this._import.rooms[mapRoom.dataset.mapRoom] = mapRoom.value;
       else this._import.people[mapPerson.dataset.mapPerson] = mapPerson.value;
       this._importPreview();
+      return;
+    }
+    const account = e.target.closest("input[data-account]");
+    if (account) {
+      this._setCanEdit(account.dataset.account, account.checked);
       return;
     }
     const pausedBox = e.target.closest("input[data-field=paused]");
@@ -743,7 +775,7 @@ class HomekeepPanel extends HTMLElement {
   }
 
   _viewOnlyHint() {
-    return this._canEdit ? "" : `<p class="hint">This account is read-only, so it can look at chores but not change them.</p>`;
+    return this._canEdit ? "" : `<p class="hint">This account can look at chores but not change them.</p>`;
   }
 
   // Fields shared by the add form (in a room) and the edit page.
@@ -1013,11 +1045,35 @@ class HomekeepPanel extends HTMLElement {
     return `${this._viewOnlyHint()}<h2>Rooms</h2>
       <p class="hint">Rooms come from your Home Assistant areas. Pick the ones that should appear on the Chores page.</p>
       <div class="card">${rows}</div>
+      ${this._accountsCard()}
       ${this._importCard()}
       <h2>Export</h2>
       <div class="card"><button class="row link-row" data-action="export-tasks" ${this._exporting ? "disabled" : ""}>
         <span class="name">Download chores as CSV<div class="sub">Opens in a spreadsheet, and can be imported again</div></span>
         ${svg(ICON_DOWNLOAD)}</button></div>`;
+  }
+
+  _accountsCard() {
+    if (!this._hass?.user?.is_admin || !this._accounts) return "";
+    const rows = this._accounts
+      .map((a) => {
+        const fixed = a.is_admin || a.read_only;
+        const sub = a.is_admin
+          ? "Administrator, can always change chores"
+          : a.read_only
+            ? "Read-only in Home Assistant"
+            : a.can_edit
+              ? "Can change chores"
+              : "View only";
+        return `<label class="row">
+          <span class="name">${esc(a.name)}<div class="sub">${sub}</div></span>
+          <input type="checkbox" data-account="${esc(a.user_id)}" ${a.can_edit ? "checked" : ""} ${fixed ? "disabled" : ""}>
+        </label>`;
+      })
+      .join("");
+    return `<h2>Who can change chores</h2>
+      <p class="hint">Untick an account to make it view only: it can look at chores but not add, edit or check them off.</p>
+      <div class="card">${rows}</div>`;
   }
 
   _importCard() {
