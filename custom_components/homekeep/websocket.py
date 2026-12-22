@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+from functools import wraps
 from typing import Any
 
 import voluptuous as vol
 
+from homeassistant.auth.permissions.const import POLICY_CONTROL
 from homeassistant.components import websocket_api
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import Unauthorized
 from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.util import dt as dt_util
@@ -20,6 +23,26 @@ MAX_IMPORT_CHARS = 1_000_000
 
 def _data(hass: HomeAssistant):
     return hass.data[DOMAIN]["data"]
+
+
+def _can_edit(connection: websocket_api.ActiveConnection) -> bool:
+    """False for read-only accounts: those that may look at entities but not control them."""
+    user = connection.user
+    return user is not None and user.permissions.access_all_entities(POLICY_CONTROL)
+
+
+def _require_edit(func):
+    """Refuse a command that changes something when the account is read-only."""
+
+    @wraps(func)
+    def with_edit(
+        hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+    ) -> None:
+        if not _can_edit(connection):
+            raise Unauthorized
+        func(hass, connection, msg)
+
+    return with_edit
 
 
 @callback
@@ -56,6 +79,7 @@ def ws_rooms_list(
         vol.Required("area_ids"): [str],
     }
 )
+@_require_edit
 @websocket_api.async_response
 async def ws_rooms_set(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
@@ -88,6 +112,7 @@ def ws_tasks_list(
         vol.Optional("assign"): vol.Any(dict, None),
     }
 )
+@_require_edit
 @websocket_api.async_response
 async def ws_task_create(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
@@ -122,7 +147,12 @@ def ws_people(
 ) -> None:
     data = _data(hass)
     connection.send_result(
-        msg["id"], {"people": data.people(), "me": data.person_for_user(_user_id(connection))}
+        msg["id"],
+        {
+            "people": data.people(),
+            "me": data.person_for_user(_user_id(connection)),
+            "can_edit": _can_edit(connection),
+        },
     )
 
 
@@ -158,6 +188,7 @@ async def ws_home(
 @websocket_api.websocket_command(
     {vol.Required("type"): "homekeep/task/complete", vol.Required("task_id"): str}
 )
+@_require_edit
 @websocket_api.async_response
 async def ws_task_complete(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
@@ -228,6 +259,7 @@ async def ws_history(
         vol.Optional("paused"): bool,
     }
 )
+@_require_edit
 @websocket_api.async_response
 async def ws_task_update(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
@@ -252,6 +284,7 @@ async def ws_task_update(
 @websocket_api.websocket_command(
     {vol.Required("type"): "homekeep/task/delete", vol.Required("task_id"): str}
 )
+@_require_edit
 @websocket_api.async_response
 async def ws_task_delete(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
@@ -271,6 +304,7 @@ async def ws_task_delete(
         vol.Required("date"): str,
     }
 )
+@_require_edit
 @websocket_api.async_response
 async def ws_task_undo(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]

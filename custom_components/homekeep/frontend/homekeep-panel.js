@@ -150,6 +150,7 @@ class HomekeepPanel extends HTMLElement {
     this._historyArea = null;
     this._backTo = "home";
     this._me = null;
+    this._canEdit = true; // false for read-only accounts; the server enforces it
     this._everyone = false;
     this._completing = new Set();
     this._saving = false;
@@ -296,6 +297,7 @@ class HomekeepPanel extends HTMLElement {
       this._rooms = rooms.rooms;
       this._people = people.people;
       this._me = people.me;
+      this._canEdit = people.can_edit;
       if (this._form.who === null) this._form.who = this._people.length > 1 ? "rotate" : "anyone";
       this._homeData = home;
       this._error = null;
@@ -639,6 +641,13 @@ class HomekeepPanel extends HTMLElement {
   _checkRow(t, sub, editable = false) {
     const d = dueLabel(t.due);
     const busy = this._completing.has(t.id);
+    if (!this._canEdit) {
+      const due = t.paused ? { text: "Paused", cls: "" } : d;
+      return `<div class="row ${t.paused ? "paused" : ""}">
+        <div class="name">${esc(t.name)}<div class="sub">${esc(sub)}</div></div>
+        <span class="due ${due.cls}">${esc(due.text)}</span>
+      </div>`;
+    }
     if (editable) {
       const box = t.paused
         ? `<span class="box paused-box" title="Paused">${svg(ICON_PAUSE)}</span>`
@@ -698,8 +707,8 @@ class HomekeepPanel extends HTMLElement {
           <input type="checkbox" checked disabled aria-label="Done">
           <div class="name"><span class="t">${esc(r.task_name)}</span><div class="sub">${esc(r.area_name || "")}</div></div>
           <span class="due">${esc(timeLabel(r.completed_at))}</span>
-          <button class="undo" data-action="undo" data-record="${esc(r.id)}" data-date="${esc(r.date)}"
-                  aria-label="Undo ${esc(r.task_name)}">Undo</button>
+          ${this._canEdit ? `<button class="undo" data-action="undo" data-record="${esc(r.id)}" data-date="${esc(r.date)}"
+                  aria-label="Undo ${esc(r.task_name)}">Undo</button>` : ""}
         </div>`
       )
       .join("");
@@ -723,7 +732,7 @@ class HomekeepPanel extends HTMLElement {
           .join("")}${noRoom}</div>`
       : `<div class="card"><div class="empty">No rooms yet. Use the settings button to choose which areas show up here.</div></div>`;
 
-    return `<div class="columns">
+    return `${this._viewOnlyHint()}<div class="columns">
         <section>
           <div class="h2row"><h2>Due · ${h.due.length}</h2>${this._me ? this._mineToggle() : ""}</div>
           <div class="card">${due}</div>
@@ -731,6 +740,10 @@ class HomekeepPanel extends HTMLElement {
         <section><h2>Completed today · ${h.completed_today.length}</h2><div class="card">${completed}</div></section>
       </div>
       <h2>Rooms</h2>${roomGrid}`;
+  }
+
+  _viewOnlyHint() {
+    return this._canEdit ? "" : `<p class="hint">This account is read-only, so it can look at chores but not change them.</p>`;
   }
 
   // Fields shared by the add form (in a room) and the edit page.
@@ -812,8 +825,9 @@ class HomekeepPanel extends HTMLElement {
 
   _room() {
     const dis = this._saving ? "disabled" : "";
-    const form =
-      this._roomId === NO_ROOM
+    const form = !this._canEdit
+      ? this._viewOnlyHint()
+      : this._roomId === NO_ROOM
         ? `<p class="hint">These tasks were in rooms that have since been deleted from Home Assistant. Tap one to move it to another room.</p>`
         : `<div class="card"><form class="add" autocomplete="off">${this._taskFields(this._form, dis, false)}</form></div>`;
     let list;
@@ -823,7 +837,7 @@ class HomekeepPanel extends HTMLElement {
       list = this._tasks
         .map((t) => this._checkRow(t, `${scheduleLabel(t.recurrence)} · ${this._whoLabel(t)}`, true))
         .join("");
-    return `${form}<h2>Tasks · tap one to edit</h2><div class="card">${list}</div>`;
+    return `${form}<h2>Tasks${this._canEdit ? " · tap one to edit" : ""}</h2><div class="card">${list}</div>`;
   }
 
   _editView() {
@@ -992,11 +1006,11 @@ class HomekeepPanel extends HTMLElement {
         (r) => `<label class="row">
           ${this._roomIcon(r)}
           <span class="name">${esc(r.name)}</span>
-          <input type="checkbox" data-area="${esc(r.area_id)}" ${r.enabled ? "checked" : ""}>
+          <input type="checkbox" data-area="${esc(r.area_id)}" ${r.enabled ? "checked" : ""} ${this._canEdit ? "" : "disabled"}>
         </label>`
       )
       .join("");
-    return `<h2>Rooms</h2>
+    return `${this._viewOnlyHint()}<h2>Rooms</h2>
       <p class="hint">Rooms come from your Home Assistant areas. Pick the ones that should appear on the Chores page.</p>
       <div class="card">${rows}</div>
       ${this._importCard()}

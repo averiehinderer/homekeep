@@ -14,6 +14,7 @@ Household chores for Home Assistant: rooms, repeating tasks, and a due list for 
 - **Edit, pause or delete** a task by tapping it in its room. Paused tasks never come due.
 - **Import** a chore list from CSV or YAML, and **export** chores or history as CSV (see below).
 - **History** of every check-off, overall or per room, kept permanently in one storage file per year. Check-offs also show in the logbook.
+- **Read-only accounts** (Home Assistant's `system-read-only` group) can look and export, but not change anything.
 - **Live sync** between phones and browsers.
 - **Counters** for widgets: `sensor.chores_<person>_due`, `sensor.chores_<person>_done_today`, and household totals.
 
