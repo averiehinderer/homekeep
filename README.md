@@ -72,6 +72,23 @@ CSV columns (header row required, any order; only `room`, `chore` and how often 
 YAML files use the same fields under `rooms: [{name, chores: [...]}]`.
 History exports have `date, time, chore, room, person`, newest first, in Home Assistant's time zone.
 
+## Linked apps
+
+Another app can read and check off chores over Home Assistant's
+[WebSocket API](https://developers.home-assistant.io/docs/api/websocket/). Give it its own
+Home Assistant account that isn't an administrator and isn't linked to a person, and use a
+long-lived access token from that account.
+
+`homekeep/task/complete` takes `task_id` and, optionally:
+
+| Field | Meaning |
+| --- | --- |
+| `person` | Who did it (`person.<name>`). Only for an account with no person linked; a person's own account can only name itself. |
+| `if_due` | The due date you last saw (`YYYY-MM-DD`, or `null` for none). If the chore has moved on, finished, been paused or been deleted since, nothing changes and the error code is `changed`. |
+| `done_at` | When it was done, with a time zone (`2027-03-10T21:15:00-08:00`), yesterday or today. History and the next due date use that day. If the chore has been checked off at or after that time, the error code is `changed`. |
+
+Send all three, and a check-off can safely be sent again after a lost connection: it only counts once.
+
 ## Data
 
 Stored in Home Assistant's `.storage` folder (included in backups):

@@ -8,6 +8,7 @@ See tasks/plan.md for the estimate.
 
 from __future__ import annotations
 
+import bisect
 import os
 import re
 from typing import Any
@@ -41,10 +42,13 @@ class History:
         return self._records[year]
 
     async def async_add(self, record: dict[str, Any]) -> None:
-        """Append a record; its year comes from its local `date` (YYYY-MM-DD)."""
+        """Add a record; its year comes from its local `date` (YYYY-MM-DD).
+
+        Kept in the order things were done: a check-off can arrive a little late.
+        """
         year = int(record["date"][:4])
         records = await self._year(year)
-        records.append(record)
+        bisect.insort(records, record, key=lambda r: (r["completed_at"], r["id"]))
         if self._years is not None:
             self._years.add(year)
         await self._stores[year].async_save({"records": records})
