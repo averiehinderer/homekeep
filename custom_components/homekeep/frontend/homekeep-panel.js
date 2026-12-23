@@ -650,6 +650,13 @@ class HomekeepPanel extends HTMLElement {
       this._setCanEdit(account.dataset.account, account.checked);
       return;
     }
+    const who = e.target.closest("select[data-field=who]");
+    if (who) {
+      // Show or hide the people taking turns right away.
+      this._form.who = who.value;
+      this._render();
+      return;
+    }
     const pausedBox = e.target.closest("input[data-field=paused]");
     if (pausedBox) {
       this._form.paused = pausedBox.checked;
